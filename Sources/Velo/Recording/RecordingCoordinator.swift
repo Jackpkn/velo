@@ -63,11 +63,11 @@ final class RecordingCoordinator: ObservableObject {
     private let drawing = LiveDrawingController()
     private let controlBar = OverlayController<ControlBarView>(
         size: CGSize(width: 256, height: 46),
-        level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
+        level: .statusBar
     )
     private let drawingToolbar = OverlayController<DrawingToolbarView>(
         size: CGSize(width: 360, height: 40),
-        level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
+        level: .statusBar
     )
     private let countdown = OverlayController<CountdownView>(size: CGSize(width: 180, height: 180), level: .screenSaver)
     private let interactions = InteractionRecorder()

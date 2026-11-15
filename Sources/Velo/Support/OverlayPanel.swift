@@ -29,7 +29,6 @@ final class OverlayPanel: NSPanel {
 
     func setSwiftUIContent<Content: View>(_ view: Content) {
         let hosting = NSHostingView(rootView: view)
-        hosting.sizingOptions = [.preferredContentSize]
         contentView = hosting
     }
 }

@@ -62,6 +62,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(action(coordinator.phase == .paused ? "Resume" : "Pause", key: "") { [weak self] in
                 self?.coordinator.togglePause()
             })
+            if coordinator.canDrawOnScreen {
+                menu.addItem(action("Toggle Draw on Screen", key: "") { [weak self] in
+                    self?.coordinator.toggleDrawing()
+                })
+            }
             menu.addItem(action("Discard…", key: "") { [weak self] in self?.coordinator.confirmCancel() })
         case .countingDown, .selectingArea, .starting:
             menu.addItem(action("Cancel", key: "") { [weak self] in self?.coordinator.cancelRecording() })

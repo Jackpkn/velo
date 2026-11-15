@@ -33,7 +33,7 @@ struct ControlBarView: View {
 
             if coordinator.canDrawOnScreen {
                 Button(action: coordinator.toggleDrawing) {
-                    Image(systemName: drawing.isDrawingMode ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
+                    Image(systemName: drawing.isDrawingMode ? "pencil.circle.fill" : "pencil")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(drawing.isDrawingMode ? Color.accentColor : .primary)
                         .frame(width: 28, height: 28)
@@ -41,7 +41,7 @@ struct ControlBarView: View {
                                     in: RoundedRectangle(cornerRadius: 7))
                         .contentShape(Rectangle())
                 }
-                .help(drawing.isDrawingMode ? "Finish drawing" : "Draw on screen while recording")
+                .help(drawing.isDrawingMode ? "Finish drawing (Esc)" : "Draw on screen while recording")
             }
 
             iconButton("trash", help: "Discard recording", action: coordinator.confirmCancel)
@@ -96,7 +96,8 @@ final class OverlayController<Content: View> {
         panel.setSwiftUIContent(content)
         panel.layoutIfNeeded()
         if let screen = screen ?? .main {
-            let size = panel.contentView?.fittingSize ?? panel.frame.size
+            let fitted = panel.contentView?.fittingSize ?? .zero
+            let size = (fitted.width > 0 && fitted.height > 0) ? fitted : panel.frame.size
             panel.setContentSize(size)
             panel.setFrameOrigin(placement(screen.visibleFrame, size))
         }
