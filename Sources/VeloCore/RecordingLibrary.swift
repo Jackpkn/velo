@@ -93,8 +93,9 @@ public struct RecordingLibrary {
         }
     }
 
-    public func newCaptureURL() -> URL {
-        captureDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+    /// Scratch file for in-flight work; cleaned up on next launch if left behind.
+    public func newCaptureURL(pathExtension: String = "mov") -> URL {
+        captureDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(pathExtension)
     }
 
     /// All recordings, newest first.

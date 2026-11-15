@@ -72,22 +72,41 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    /// Saves the selected range as a new recording, leaving the original untouched.
-    func saveTrimmedCopy(of recording: Recording, range: TrimRange) async {
-        guard range.canTrim, !isExporting else { return }
+    /// Saves an edited copy (trimmed and/or auto-zoomed), leaving the original untouched.
+    func exportCopy(of recording: Recording, range: TrimRange, zoom: ZoomSettings?) async {
+        let trims = range.canTrim
+        guard trims || zoom != nil, !isExporting else { return }
         isExporting = true
         defer { isExporting = false }
 
-        let output = library.newRecordingURL(suffix: "(trimmed)")
+        let suffix = [trims ? "trimmed" : nil, zoom != nil ? "zoomed" : nil].compactMap { $0 }.joined(separator: ", ")
+        let output = library.newRecordingURL(suffix: "(\(suffix))")
+        let sourceLog = try? InteractionLog.read(from: recording.sidecarURL)
+        var intermediate: URL?
+        defer { intermediate.map { try? FileManager.default.removeItem(at: $0) } }
+
         do {
-            try await MediaProcessor.trim(recording.url, to: output, start: range.start, end: range.end)
-            if let log = try? InteractionLog.read(from: recording.sidecarURL) {
-                try? log.trimmed(start: range.start, end: range.end).write(to: RecordingLibrary.sidecarURL(for: output))
+            var source = recording.url
+            var log = sourceLog
+            if trims {
+                let trimmedURL = zoom == nil ? output : library.newCaptureURL(pathExtension: "mp4")
+                try await MediaProcessor.trim(recording.url, to: trimmedURL, start: range.start, end: range.end)
+                if zoom != nil { intermediate = trimmedURL }
+                source = trimmedURL
+                log = log?.trimmed(start: range.start, end: range.end)
+            }
+            if let zoom {
+                guard let log else { throw ZoomRenderer.RenderError.cannotExport }
+                try await ZoomRenderer.export(source, timeline: ZoomTimeline(log: log, settings: zoom), to: output)
+            }
+            // A zoomed video's clicks no longer line up with the frame, so only plain trims keep a sidecar.
+            if zoom == nil, let log {
+                try? log.write(to: RecordingLibrary.sidecarURL(for: output))
             }
             reload(selecting: output)
         } catch {
             try? FileManager.default.removeItem(at: output)
-            errorMessage = "Couldn't trim the video: \(error.localizedDescription)"
+            errorMessage = "Couldn't export the video: \(error.localizedDescription)"
         }
     }
 }

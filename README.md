@@ -8,7 +8,7 @@ A fast, native screen recorder for macOS. It does what Loom does, but runs entir
 - **Floating control bar** with timer, pause/resume, stop and discard. It is never recorded
 - **3-2-1 countdown**, **global hotkeys** (no Accessibility permission needed)
 - **Library** with instant playback, **frame-accurate trim**, one-click **Copy Video** (paste into Slack, Mail…), reveal and delete
-- **Click tracking:** every recording gets a `.velo.json` sidecar with normalized click positions and timestamps, the groundwork for auto-zoom
+- **Auto-zoom (Screen Studio-style):** Velo records your clicks and smoothly zooms in on each one, pans between clicks that are close together, and zooms back out. Preview it live in the Library, pick 1.5× / 2× / 2.5×, and export. It combines with trimming
 
 | Shortcut | Action |
 |---|---|
@@ -48,6 +48,8 @@ Sources/
     InteractionLog       click sidecar format + mapping
     RecordingLibrary     on-disk layout, naming, listing, trash
     TrimRange            trim handle constraints, duration formatting
+    Media/               CaptureWriter (realtime encode), MediaProcessor (mixdown, trim)
+    Zoom/                ZoomPlanner/ZoomTimeline (click → camera path), ZoomRenderer (Core Image)
   Velo/
     App/                 entry point, AppDelegate, menu bar
     Recording/           RecordingCoordinator, the state machine that orchestrates everything
@@ -72,10 +74,12 @@ Design choices:
 - **The camera bubble is a real window** that ScreenCaptureKit records, so there is no compositing step and what you see is what you get. Velo's own controls are excluded from the capture filter.
 - **Realtime path stays minimal.** Audio sources go to separate tracks while recording; mixing happens in a fast offline pass (video is copied, not re-encoded).
 - **One clock.** Writer, timer and click log all use `RecordingTimeline`, so pauses never desync anything.
+- **Non-destructive editing.** Zoom is a render-time effect driven by the click sidecar, so the original recording is never changed. The planner times each zoom to land exactly on its click, and bursts of clicks become a single zoom that pans.
 
 ## Roadmap
 
-- Auto-zoom on clicks (Screen Studio-style) using the existing click sidecar
+- Manual zoom editing (add/remove/move zoom segments on the timeline)
+- Cursor smoothing and enlarged cursor
 - Background blur / backgrounds and padding for window recordings
 - Transcripts + captions (on-device Speech framework)
 - Shareable links (optional self-hosted upload)

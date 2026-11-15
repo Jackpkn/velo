@@ -101,7 +101,7 @@ private struct RecordingDetailView: View {
     init(recording: Recording, model: LibraryModel) {
         self.recording = recording
         self.model = model
-        _player = StateObject(wrappedValue: PlayerModel(url: recording.url))
+        _player = StateObject(wrappedValue: PlayerModel(recording: recording))
     }
 
     var body: some View {
@@ -161,21 +161,64 @@ private struct RecordingDetailView: View {
                 Text("\(DurationFormatter.string(seconds: player.trim.start)) – \(DurationFormatter.string(seconds: player.trim.end))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                Spacer()
                 if !player.trim.isFullRange {
-                    Button("Reset") { player.trim.reset() }
+                    Button("Reset Trim") { player.trim.reset() }
+                        .buttonStyle(.link)
                 }
-                Button {
-                    Task { await model.saveTrimmedCopy(of: recording, range: player.trim) }
-                } label: {
-                    if model.isExporting {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Save Trimmed Copy", systemImage: "scissors")
-                    }
+
+                Spacer()
+
+                if player.canAutoZoom {
+                    zoomControls
+                    Divider().frame(height: 18)
                 }
-                .disabled(!player.trim.canTrim || model.isExporting)
+                exportButton
             }
         }
+    }
+
+    private var zoomControls: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: $player.autoZoom) {
+                Label("Auto-zoom", systemImage: "plus.magnifyingglass")
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help("Zooms in on each of your \(player.clickCount) clicks. The preview updates live.")
+
+            Picker("Zoom level", selection: $player.zoomScale) {
+                ForEach(ZoomSettings.supportedScales, id: \.self) { scale in
+                    Text(scale.formatted(.number.precision(.fractionLength(0...1))) + "×").tag(scale)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(!player.autoZoom)
+        }
+    }
+
+    private var exportTitle: String? {
+        switch (player.trim.canTrim, player.zoomTimeline != nil) {
+        case (true, true): "Export Trimmed + Zoom"
+        case (true, false): "Save Trimmed Copy"
+        case (false, true): "Export with Zoom"
+        case (false, false): nil
+        }
+    }
+
+    private var exportButton: some View {
+        Button {
+            let zoom = player.zoomTimeline?.settings
+            Task { await model.exportCopy(of: recording, range: player.trim, zoom: zoom) }
+        } label: {
+            if model.isExporting {
+                ProgressView().controlSize(.small)
+            } else {
+                Label(exportTitle ?? "Export", systemImage: "square.and.arrow.down")
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(exportTitle == nil || model.isExporting)
+        .help("Saves a new video. The original stays untouched.")
     }
 }

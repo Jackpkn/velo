@@ -2,7 +2,8 @@ import AVFoundation
 import Combine
 import VeloCore
 
-/// Wraps AVPlayer for the library detail view and keeps playback inside the trim range.
+/// Wraps AVPlayer for the library detail view: keeps playback inside the trim
+/// range and previews auto-zoom live via a video composition.
 @MainActor
 final class PlayerModel: ObservableObject {
     let player: AVPlayer
@@ -11,29 +12,66 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published var trim = TrimRange(duration: 0)
 
-    private var timeObserver: Any?
+    /// Clicks recorded with this video (nil for videos without a sidecar).
+    @Published private(set) var interactionLog: InteractionLog?
+    @Published var autoZoom = false { didSet { if autoZoom != oldValue { applyZoom() } } }
+    @Published var zoomScale = ZoomSettings().scale { didSet { if zoomScale != oldValue { applyZoom() } } }
 
-    init(url: URL) {
-        player = AVPlayer(url: url)
+    private var timeObserver: Any?
+    private var zoomTask: Task<Void, Never>?
+
+    init(recording: Recording) {
+        player = AVPlayer(url: recording.url)
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
             MainActor.assumeIsolated { self?.handleTick(time.seconds) }
         }
-        Task { await loadDuration(url: url) }
+        Task { await load(recording) }
+    }
+
+    var clickCount: Int { interactionLog?.events.count ?? 0 }
+    var canAutoZoom: Bool { clickCount > 0 }
+
+    /// Zoom plan for the whole clip at the current settings, or nil when auto-zoom is off.
+    var zoomTimeline: ZoomTimeline? {
+        guard autoZoom, let interactionLog else { return nil }
+        let timeline = ZoomTimeline(log: interactionLog, settings: ZoomSettings(scale: zoomScale))
+        return timeline.isEmpty ? nil : timeline
     }
 
     func invalidate() {
+        zoomTask?.cancel()
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
     }
 
-    private func loadDuration(url: URL) async {
-        guard let time = try? await AVURLAsset(url: url).load(.duration), time.isNumeric else { return }
+    private func load(_ recording: Recording) async {
+        guard let time = try? await AVURLAsset(url: recording.url).load(.duration), time.isNumeric else { return }
         duration = time.seconds
         trim = TrimRange(duration: time.seconds)
+
+        if var log = try? InteractionLog.read(from: recording.sidecarURL) {
+            log.duration = time.seconds // plan against the real file length
+            interactionLog = log
+            autoZoom = !log.events.isEmpty // on by default when there's something to zoom to
+        }
+    }
+
+    private func applyZoom() {
+        zoomTask?.cancel()
+        guard let item = player.currentItem else { return }
+        guard let timeline = zoomTimeline else {
+            item.videoComposition = nil
+            return
+        }
+        zoomTask = Task {
+            guard let composition = try? await ZoomRenderer.videoComposition(for: item.asset, timeline: timeline),
+                  !Task.isCancelled else { return }
+            item.videoComposition = composition
+        }
     }
 
     private func handleTick(_ seconds: Double) {
