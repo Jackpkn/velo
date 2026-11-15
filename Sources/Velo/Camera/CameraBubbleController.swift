@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import QuartzCore
 
 enum BubbleSize: CGFloat, CaseIterable {
     case small = 140
@@ -27,8 +28,10 @@ final class CameraBubbleController {
     private let bubbleView: CameraBubbleView
     private var hasBeenPositioned = false
     private(set) var size: BubbleSize = .medium
+    private(set) var autoFrameEnabled = true
 
     var onHideRequested: (() -> Void)?
+    var onToggleAutoFrame: (() -> Void)?
     var isVisible: Bool { panel.isVisible }
     var windowID: CGWindowID { panel.windowID }
 
@@ -64,6 +67,15 @@ final class CameraBubbleController {
         panel.setFrame(frame, display: true, animate: true)
     }
 
+    func setAutoFrameEnabled(_ enabled: Bool) {
+        autoFrameEnabled = enabled
+        bubbleView.setAutoFrameEnabled(enabled)
+    }
+
+    func updateFaceFraming(_ observation: FaceFramingObservation?) {
+        bubbleView.updateFaceFraming(observation)
+    }
+
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         for option in BubbleSize.allCases {
@@ -74,6 +86,11 @@ final class CameraBubbleController {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        let autoFrame = NSMenuItem(title: "Auto-Frame Face", action: #selector(MenuTarget.invoke(_:)), keyEquivalent: "")
+        autoFrame.state = autoFrameEnabled ? .on : .off
+        autoFrame.representedObject = MenuTarget { [weak self] in self?.onToggleAutoFrame?() }
+        autoFrame.target = autoFrame.representedObject as AnyObject
+        menu.addItem(autoFrame)
         let hide = NSMenuItem(title: "Hide Camera", action: #selector(MenuTarget.invoke(_:)), keyEquivalent: "")
         hide.representedObject = MenuTarget { [weak self] in self?.onHideRequested?() }
         hide.target = hide.representedObject as AnyObject
@@ -92,6 +109,12 @@ final class MenuTarget: NSObject {
 private final class CameraBubbleView: NSView {
     private let previewLayer: AVCaptureVideoPreviewLayer
     private let ringLayer = CAShapeLayer()
+
+    private var autoFrameEnabled = true
+    private var smoothedCenter = CGPoint(x: 0.5, y: 0.5)
+    private var smoothedZoom: CGFloat = 1.0
+    private var frameAspectRatio: CGFloat = 16.0 / 9.0
+    private var lastFaceSeenAt: CFTimeInterval = 0
 
     var onCycleSize: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
@@ -119,6 +142,43 @@ private final class CameraBubbleView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func setAutoFrameEnabled(_ enabled: Bool) {
+        autoFrameEnabled = enabled
+        if !enabled {
+            smoothedCenter = CGPoint(x: 0.5, y: 0.5)
+            smoothedZoom = 1.0
+        }
+        applyTransform(animated: true)
+    }
+
+    func updateFaceFraming(_ observation: FaceFramingObservation?) {
+        guard autoFrameEnabled else { return }
+        let now = CACurrentMediaTime()
+        if let observation {
+            frameAspectRatio = max(0.5, observation.aspectRatio)
+            lastFaceSeenAt = now
+            // Gentle zoom provides vertical & horizontal pan room even for 16:9->1:1 circle crops,
+            // pulling back automatically when the user sits close to the lens.
+            let targetZoom = max(1.18, min(1.38, 1.38 - max(0, observation.faceWidth - 0.30) * 0.8))
+            let alpha: CGFloat = 0.28
+            smoothedCenter = CGPoint(
+                x: smoothedCenter.x + (observation.center.x - smoothedCenter.x) * alpha,
+                y: smoothedCenter.y + (observation.center.y - smoothedCenter.y) * alpha
+            )
+            smoothedZoom += (targetZoom - smoothedZoom) * 0.22
+        } else if (now - lastFaceSeenAt) > 2.0 {
+            // Ease back to full uncropped center if nobody has been in frame for a couple seconds.
+            smoothedCenter = CGPoint(
+                x: smoothedCenter.x + (0.5 - smoothedCenter.x) * 0.15,
+                y: smoothedCenter.y + (0.5 - smoothedCenter.y) * 0.15
+            )
+            smoothedZoom += (1.0 - smoothedZoom) * 0.15
+        } else {
+            return
+        }
+        applyTransform(animated: true)
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
@@ -127,7 +187,37 @@ private final class CameraBubbleView: NSView {
         previewLayer.frame = bounds
         ringLayer.frame = bounds
         ringLayer.path = CGPath(ellipseIn: bounds.insetBy(dx: 1.5, dy: 1.5), transform: nil)
+        applyTransform(animated: false)
         CATransaction.commit()
+    }
+
+    private func applyTransform(animated: Bool) {
+        let diameter = min(bounds.width, bounds.height)
+        let transform: CGAffineTransform
+        if autoFrameEnabled, diameter > 0, smoothedZoom > 1.001 {
+            let aspect = max(0.5, frameAspectRatio)
+            let renderW = aspect >= 1.0 ? diameter * aspect : diameter
+            let renderH = aspect >= 1.0 ? diameter : diameter / aspect
+            let dx = (smoothedCenter.x - 0.5) * renderW
+            let dy = (smoothedCenter.y - 0.5) * renderH
+            let maxTX = max(0, (smoothedZoom * renderW - diameter) / 2)
+            let maxTY = max(0, (smoothedZoom * renderH - diameter) / 2)
+            let tx = min(maxTX, max(-maxTX, smoothedZoom * dx))
+            let ty = min(maxTY, max(-maxTY, -smoothedZoom * dy))
+            transform = CGAffineTransform(a: -smoothedZoom, b: 0, c: 0, d: smoothedZoom, tx: tx, ty: ty)
+        } else {
+            transform = CGAffineTransform(scaleX: -1, y: 1)
+        }
+
+        if animated {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.22)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            previewLayer.setAffineTransform(transform)
+            CATransaction.commit()
+        } else {
+            previewLayer.setAffineTransform(transform)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {

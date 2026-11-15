@@ -1,5 +1,15 @@
 import AVFoundation
+import CoreMedia
 import VeloCore
+import Vision
+
+/// Normalized face bounding-box summary from a camera frame in Vision coordinates
+/// (`center` in `0...1`, origin bottom-left) plus the frame aspect ratio (`width / height`).
+struct FaceFramingObservation: Sendable, Equatable {
+    var center: CGPoint
+    var faceWidth: CGFloat
+    var aspectRatio: CGFloat
+}
 
 /// Runs the webcam capture session: it feeds the camera bubble preview and,
 /// in Camera mode, records full-frame video + microphone into a `CaptureWriter`.
@@ -9,13 +19,21 @@ import VeloCore
 final class CameraController: @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "app.velo.camera")
+    private let visionQueue = DispatchQueue(label: "app.velo.camera.vision", qos: .utility)
 
     // Confined to `queue`.
     private var currentInput: AVCaptureDeviceInput?
     private var microphoneInput: AVCaptureDeviceInput?
     private var videoOutput: AVCaptureVideoDataOutput?
+    private var previewVideoOutput: AVCaptureVideoDataOutput?
     private var audioOutput: AVCaptureAudioDataOutput?
     private var sink: SampleSink?
+    private var previewSink: FaceTrackingSink?
+    private var autoFrameEnabled = true
+
+    /// Called on `visionQueue` (~6 Hz) when face tracking is active, or `nil` when no face is in frame.
+    var onFaceObservation: (@Sendable (FaceFramingObservation?) -> Void)?
+    private let faceDetector = ThrottledFaceDetector()
 
     /// The largest bubble is 320pt = 640px on Retina. Anything bigger is wasted work.
     private static let previewShortSide: Int32 = 720
@@ -29,6 +47,10 @@ final class CameraController: @unchecked Sendable {
     func start(deviceID: String?) {
         queue.async { [self] in
             configure(deviceID: deviceID)
+            ensurePreviewFaceOutputAttached()
+            if let device = currentInput?.device {
+                applyAutoFraming(to: device)
+            }
             if !session.isRunning { session.startRunning() }
         }
     }
@@ -37,6 +59,24 @@ final class CameraController: @unchecked Sendable {
         queue.async { [self] in
             guard sink == nil else { return } // never stop under an active recording
             if session.isRunning { session.stopRunning() }
+            detachPreviewFaceOutput()
+        }
+    }
+
+    func setAutoFrame(_ enabled: Bool) {
+        queue.async { [self] in
+            autoFrameEnabled = enabled
+            if let device = currentInput?.device {
+                applyAutoFraming(to: device)
+            }
+            if enabled {
+                if sink == nil && session.isRunning {
+                    ensurePreviewFaceOutputAttached()
+                }
+            } else {
+                detachPreviewFaceOutput()
+                onFaceObservation?(nil)
+            }
         }
     }
 
@@ -65,6 +105,7 @@ final class CameraController: @unchecked Sendable {
                 }
                 session.beginConfiguration()
                 applyFormat(to: device, shortSide: Self.recordingShortSide)
+                applyAutoFraming(to: device)
                 session.commitConfiguration()
                 if !session.isRunning { session.startRunning() }
                 continuation.resume(returning: CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription))
@@ -79,7 +120,17 @@ final class CameraController: @unchecked Sendable {
                 session.beginConfiguration()
                 defer { session.commitConfiguration() }
 
-                let sink = SampleSink(writer: writer)
+                // Detach the preview face-tracking output first so we never exceed
+                // macOS's single AVCaptureVideoDataOutput limit per capture session.
+                if let previewVideoOutput {
+                    session.removeOutput(previewVideoOutput)
+                    self.previewVideoOutput = nil
+                    previewSink = nil
+                }
+
+                let sink = SampleSink(writer: writer, onVideoFrame: { [weak self] buffer in
+                    self?.processFrameForAutoFraming(buffer)
+                })
                 self.sink = sink
                 let video = AVCaptureVideoDataOutput()
                 video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
@@ -133,8 +184,10 @@ final class CameraController: @unchecked Sendable {
                 sink = nil
                 if let device = currentInput?.device {
                     applyFormat(to: device, shortSide: Self.previewShortSide)
+                    applyAutoFraming(to: device)
                 }
                 session.commitConfiguration()
+                ensurePreviewFaceOutputAttached()
                 continuation.resume()
             }
         }
@@ -190,22 +243,143 @@ final class CameraController: @unchecked Sendable {
             device.activeVideoMaxFrameDuration = frameDuration
         }
     }
+
+    private func applyAutoFraming(to device: AVCaptureDevice) {
+        if device.activeFormat.isCenterStageSupported {
+            // Cooperative mode lets Velo manage Center Stage without overriding Control Center.
+            AVCaptureDevice.centerStageControlMode = .cooperative
+            AVCaptureDevice.isCenterStageEnabled = autoFrameEnabled
+        }
+
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.focusMode = .continuousAutoFocus
+        }
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+    }
+
+    private func ensurePreviewFaceOutputAttached() {
+        guard autoFrameEnabled, sink == nil, previewVideoOutput == nil else { return }
+        let output = AVCaptureVideoDataOutput()
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        output.alwaysDiscardsLateVideoFrames = true
+        let tracker = FaceTrackingSink { [weak self] buffer in
+            self?.processFrameForAutoFraming(buffer)
+        }
+        output.setSampleBufferDelegate(tracker, queue: visionQueue)
+        session.beginConfiguration()
+        if session.canAddOutput(output) {
+            session.addOutput(output)
+            previewVideoOutput = output
+            previewSink = tracker
+        }
+        session.commitConfiguration()
+    }
+
+    private func detachPreviewFaceOutput() {
+        guard let previewVideoOutput else { return }
+        session.beginConfiguration()
+        session.removeOutput(previewVideoOutput)
+        self.previewVideoOutput = nil
+        previewSink = nil
+        session.commitConfiguration()
+    }
+
+    private func processFrameForAutoFraming(_ sampleBuffer: CMSampleBuffer) {
+        guard autoFrameEnabled else { return }
+        faceDetector.processIfDue(sampleBuffer, on: visionQueue) { [weak self] observation in
+            self?.onFaceObservation?(observation)
+        }
+    }
 }
 
 /// Forwards one recording's camera and microphone samples to its writer.
 /// Immutable, so it is safe to call from the writer's queue.
 private final class SampleSink: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     let writer: CaptureWriter
+    let onVideoFrame: (CMSampleBuffer) -> Void
 
-    init(writer: CaptureWriter) {
+    init(writer: CaptureWriter, onVideoFrame: @escaping (CMSampleBuffer) -> Void) {
         self.writer = writer
+        self.onVideoFrame = onVideoFrame
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output is AVCaptureVideoDataOutput {
             writer.appendVideo(sampleBuffer)
+            onVideoFrame(sampleBuffer)
         } else {
             writer.appendAudio(sampleBuffer, from: .microphone)
+        }
+    }
+}
+
+private final class FaceTrackingSink: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private let onFrame: (CMSampleBuffer) -> Void
+
+    init(onFrame: @escaping (CMSampleBuffer) -> Void) {
+        self.onFrame = onFrame
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        onFrame(sampleBuffer)
+    }
+}
+
+/// Rate-limits Vision face-rectangle detection (~6 Hz) with a single in-flight guard so
+/// preview/recording pixel buffers are never back-pressured.
+private final class ThrottledFaceDetector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastProcessedTime: CFAbsoluteTime = 0
+    private var isBusy = false
+    private let minInterval: CFAbsoluteTime = 0.16
+
+    func processIfDue(
+        _ sampleBuffer: CMSampleBuffer,
+        on queue: DispatchQueue,
+        completion: @escaping @Sendable (FaceFramingObservation?) -> Void
+    ) {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        guard !isBusy, (now - lastProcessedTime) >= minInterval else {
+            lock.unlock()
+            return
+        }
+        isBusy = true
+        lastProcessedTime = now
+        lock.unlock()
+
+        queue.async { [weak self] in
+            defer {
+                self?.lock.lock()
+                self?.isBusy = false
+                self?.lock.unlock()
+            }
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let width = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
+            let height = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
+            guard width > 0, height > 0 else { return }
+
+            let request = VNDetectFaceRectanglesRequest()
+            let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return
+            }
+            guard let faces = request.results, !faces.isEmpty else {
+                completion(nil)
+                return
+            }
+            // Pick the most prominent face so background bystanders don't hijack framing.
+            let primary = faces.max { ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height) }!
+            let box = primary.boundingBox
+            // Weight center slightly upper-center of box to keep eyes comfortably framed inside the circle.
+            let targetCenter = CGPoint(x: box.midX, y: box.minY + box.height * 0.56)
+            completion(FaceFramingObservation(center: targetCenter, faceWidth: box.width, aspectRatio: width / height))
         }
     }
 }

@@ -37,6 +37,7 @@ struct RecorderView: View {
         .frame(width: 440)
         .onChange(of: store.options.cameraEnabled) { coordinator.refreshCamera() }
         .onChange(of: store.options.cameraID) { coordinator.refreshCamera() }
+        .onChange(of: store.options.autoFrameCamera) { coordinator.refreshCamera() }
         .onChange(of: store.options.mode) { coordinator.refreshCamera() }
         .task(id: store.options.mode) {
             if mode == .window { await catalog.refreshWindows() }
@@ -73,6 +74,7 @@ struct RecorderView: View {
                 .foregroundStyle(.secondary)
         case .camera:
             devicePicker("Camera", selection: $store.options.cameraID, options: catalog.cameras)
+            autoFrameToggle
             cameraEffectsRow
             Text("Your camera fills the whole video, in HD. Great for intros and updates.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -124,6 +126,7 @@ struct RecorderView: View {
                 Toggle("Camera bubble", isOn: $store.options.cameraEnabled)
                 if store.options.cameraEnabled {
                     devicePicker("Camera", selection: $store.options.cameraID, options: catalog.cameras)
+                    autoFrameToggle
                     cameraEffectsRow
                 }
             }
@@ -136,6 +139,11 @@ struct RecorderView: View {
                     .help("Sound playing on your Mac (videos, calls, apps)")
             }
         }
+    }
+
+    private var autoFrameToggle: some View {
+        Toggle("Auto-frame face", isOn: $store.options.autoFrameCamera)
+            .help("Keeps your face centered inside the camera bubble and turns on Center Stage / auto-focus when supported.")
     }
 
     @ViewBuilder

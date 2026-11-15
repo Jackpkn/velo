@@ -70,6 +70,23 @@ final class LibraryModel: ObservableObject {
         pasteboard.writeObjects([recording.url as NSURL])
     }
 
+    /// Exports pending edits first when needed, then copies the resulting file to the pasteboard.
+    @discardableResult
+    func copyVideo(_ editor: EditorModel) async -> Bool {
+        guard editor.hasEdits else {
+            copyToPasteboard(editor.recording)
+            return true
+        }
+        guard !isBusy, let exported = await exportEdited(editor) else { return false }
+        copyToPasteboard(exported)
+        notice = "Edited video exported & copied to clipboard"
+        return true
+    }
+
+    func hasSavedEdits(for recording: Recording) -> Bool {
+        FileManager.default.fileExists(atPath: EditSettings.sidecarURL(for: recording.url).path)
+    }
+
     func revealInFinder(_ recording: Recording) {
         NSWorkspace.shared.activateFileViewerSelecting([recording.url])
     }

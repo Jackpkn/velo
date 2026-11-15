@@ -48,7 +48,17 @@ struct RecordingOptionsTests {
         #expect(options.frameRate == 60)
         #expect(options.codec == .hevc)
         #expect(options.cameraEnabled)
+        #expect(options.autoFrameCamera)
         #expect(options.mode == .display)
+    }
+
+    @Test func persistsAutoFrameCameraSetting() throws {
+        var options = RecordingOptions()
+        #expect(options.autoFrameCamera)
+        options.autoFrameCamera = false
+        let data = try JSONEncoder().encode(options)
+        let decoded = try JSONDecoder().decode(RecordingOptions.self, from: data)
+        #expect(!decoded.autoFrameCamera)
     }
 
     @Test func sanitizesUnsupportedValues() throws {

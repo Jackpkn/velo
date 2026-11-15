@@ -110,6 +110,15 @@ final class RecordingCoordinator: ObservableObject {
             self?.store.options.cameraEnabled = false
             self?.refreshCamera()
         }
+        bubble.onToggleAutoFrame = { [weak self] in
+            self?.store.options.autoFrameCamera.toggle()
+            self?.refreshCamera()
+        }
+        camera.onFaceObservation = { [weak self] observation in
+            Task { @MainActor in
+                self?.bubble.updateFaceFraming(observation)
+            }
+        }
         drawing.model.onExitDrawing = { [weak self] in
             guard let self, self.drawing.model.isDrawingMode else { return }
             self.toggleDrawing()
@@ -134,6 +143,9 @@ final class RecordingCoordinator: ObservableObject {
 
     func refreshCamera() {
         let mode = store.options.mode
+        let autoFrame = store.options.autoFrameCamera
+        camera.setAutoFrame(autoFrame)
+        bubble.setAutoFrameEnabled(autoFrame)
         // Camera mode always previews; screen modes only with the bubble enabled; audio never.
         let usesCamera = mode == .camera || (mode.capturesScreen && store.options.cameraEnabled)
         let wanted = usesCamera && (isPreviewingCamera || phase != .idle)

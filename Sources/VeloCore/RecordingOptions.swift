@@ -74,6 +74,7 @@ public struct RecordingOptions: Codable, Equatable {
 
     public var cameraEnabled = true
     public var cameraID: String?
+    public var autoFrameCamera = true
 
     public var microphoneEnabled = true
     public var microphoneID: String?
@@ -106,6 +107,7 @@ public struct RecordingOptions: Codable, Equatable {
         windowID = try c.decodeIfPresent(UInt32.self, forKey: .windowID)
         cameraEnabled = try c.decodeIfPresent(Bool.self, forKey: .cameraEnabled) ?? defaults.cameraEnabled
         cameraID = try c.decodeIfPresent(String.self, forKey: .cameraID)
+        autoFrameCamera = try c.decodeIfPresent(Bool.self, forKey: .autoFrameCamera) ?? defaults.autoFrameCamera
         microphoneEnabled = try c.decodeIfPresent(Bool.self, forKey: .microphoneEnabled) ?? defaults.microphoneEnabled
         microphoneID = try c.decodeIfPresent(String.self, forKey: .microphoneID)
         systemAudioEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemAudioEnabled) ?? defaults.systemAudioEnabled

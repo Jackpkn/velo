@@ -99,6 +99,9 @@ private struct RecordingRow: View {
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     Text(ByteCountFormatter.string(fromByteCount: recording.fileSize, countStyle: .file))
+                    if model.hasSavedEdits(for: recording) {
+                        Image(systemName: "slider.horizontal.3").help("Has unexported or saved edits")
+                    }
                     if model.shareRecord(for: recording) != nil {
                         Image(systemName: "link").help("Shared")
                     }

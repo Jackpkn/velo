@@ -80,6 +80,16 @@ private struct EditorContent: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if editor.hasEdits {
+                Button {
+                    Task { await library.exportEdited(editor) }
+                } label: {
+                    Label("Export Edited", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(library.isBusy)
+                .help("Render and save a new file with your trim, zoom, background, overlays, and cursor edits")
+            }
             Button {
                 Task { await library.copyAgentPrompt(editor) }
             } label: {
@@ -87,16 +97,17 @@ private struct EditorContent: View {
             }
             .help("Copy structured prompt with clicks, URLs, transcript & keyframe screenshots for any AI agent")
             Button {
-                library.copyToPasteboard(recording)
-                copied = true
                 Task {
+                    guard await library.copyVideo(editor) else { return }
+                    copied = true
                     try? await Task.sleep(for: .seconds(1.5))
                     copied = false
                 }
             } label: {
-                Label(copied ? "Copied" : "Copy Video", systemImage: copied ? "checkmark" : "doc.on.doc")
+                Label(copied ? "Copied" : (editor.hasEdits ? "Copy Edited Video" : "Copy Video"), systemImage: copied ? "checkmark" : "doc.on.doc")
             }
-            .help("Copy the original file, then paste into Slack, Mail, Messages…")
+            .disabled(library.isBusy)
+            .help(editor.hasEdits ? "Export edits and copy the edited file to paste into Slack, Mail, Messages…" : "Copy the video file, then paste into Slack, Mail, Messages…")
             Button { library.revealInFinder(recording) } label: {
                 Label("Show in Finder", systemImage: "folder")
             }

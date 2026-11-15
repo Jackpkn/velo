@@ -15,12 +15,15 @@ public enum RenderPipeline {
         }
     }
 
+    private static let previewContext = CIContext(options: [.cacheIntermediates: true])
+
     /// A video composition that renders every frame through the `Compositor`.
     /// Assign it to an `AVPlayerItem` to preview, or to an export session to render.
     public static func videoComposition(for asset: AVAsset, plan: RenderPlan) async throws -> AVVideoComposition {
-        try await AVVideoComposition.videoComposition(with: asset) { request in
+        let context = previewContext
+        return try await AVVideoComposition.videoComposition(with: asset) { request in
             let frame = Compositor.render(request.sourceImage, at: request.compositionTime.seconds, plan: plan)
-            request.finish(with: frame, context: nil)
+            request.finish(with: frame, context: context)
         }
     }
 
