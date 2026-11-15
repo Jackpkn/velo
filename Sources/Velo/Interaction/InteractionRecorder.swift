@@ -11,8 +11,16 @@ import VeloCore
 final class InteractionRecorder {
     private(set) var clicks: [RawInteraction] = []
     private(set) var cursor: [RawCursorSample] = []
+    private(set) var chapters: [RawChapterMarker] = []
+    private(set) var cutMarkers: [CMTimeRange] = []
     private let contextTracker = AgentContextTracker()
+    private let keystrokeMonitor = KeystrokeMonitor()
     var contexts: [RawContextSample] { contextTracker.samples }
+    var keystrokes: [RawKeystrokeSample] { keystrokeMonitor.samples }
+
+    var captureUIElements = true
+    var recordKeystrokes = true
+    var onKeystroke: ((_ label: String, _ isShortcut: Bool) -> Void)?
 
     private var monitors: [Any] = []
     private var timer: Timer?
@@ -25,8 +33,16 @@ final class InteractionRecorder {
         stop()
         clicks.removeAll()
         cursor.removeAll()
+        chapters.removeAll()
+        cutMarkers.removeAll()
         lastLocation = nil
         contextTracker.start()
+        if recordKeystrokes {
+            keystrokeMonitor.onKeystroke = { [weak self] label, isShortcut in
+                self?.onKeystroke?(label, isShortcut)
+            }
+            keystrokeMonitor.start()
+        }
 
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
@@ -55,7 +71,20 @@ final class InteractionRecorder {
         monitors.removeAll()
         timer?.invalidate()
         timer = nil
+        keystrokeMonitor.stop()
         contextTracker.stop()
+    }
+
+    func markChapter(title: String? = nil) {
+        let label = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Chapter \(chapters.count + 1)"
+        chapters.append(RawChapterMarker(hostTime: now, title: label))
+    }
+
+    func markCutLastSeconds(_ seconds: Double = 10.0) {
+        let end = now
+        let start = CMTimeSubtract(end, CMTime(seconds: seconds, preferredTimescale: 600))
+        cutMarkers.append(CMTimeRange(start: start, end: end))
     }
 
     private var currentLocation: CGPoint {
@@ -79,10 +108,12 @@ final class InteractionRecorder {
         // A sample at the exact click instant keeps the drawn cursor glued to the pulse.
         cursor.append(RawCursorSample(hostTime: time, location: location))
         lastLocation = location
+        let element = captureUIElements ? AccessibilityElementInspector.inspectElement(at: location) : nil
         clicks.append(RawInteraction(
             hostTime: time,
             location: location,
-            kind: event.type == .rightMouseDown ? .rightClick : .leftClick
+            kind: event.type == .rightMouseDown ? .rightClick : .leftClick,
+            targetElement: element
         ))
         contextTracker.captureNow(at: time)
     }

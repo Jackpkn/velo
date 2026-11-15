@@ -67,12 +67,24 @@ public enum AgentPromptBuilder {
         }
         if let log {
             meta.append("- **Clicks Captured:** \(log.events.count)")
+            if !log.keystrokes.isEmpty {
+                let shortcutCount = log.keystrokes.filter(\.isShortcut).count
+                meta.append("- **Keystrokes Captured:** \(log.keystrokes.count) (\(shortcutCount) shortcuts)")
+            }
         }
         sections.append(meta.joined(separator: "\n"))
 
         // 2. Optional user task / instructions
         if let goal = options.userGoal?.trimmingCharacters(in: .whitespacesAndNewlines), !goal.isEmpty {
             sections.append("## Requested Task\n\n\(goal)")
+        }
+
+        // 2b. Chapters (if marked)
+        if let chapters = log?.chapters, !chapters.isEmpty {
+            let chapterLines = ["## Chapters", ""] + chapters.map {
+                "- `[\(DurationFormatter.string(seconds: $0.time))]` \($0.title)"
+            }
+            sections.append(chapterLines.joined(separator: "\n"))
         }
 
         // 3. Visited Apps, Windows & URLs
@@ -151,7 +163,11 @@ public enum AgentPromptBuilder {
             for click in log.events {
                 let kindLabel = click.kind == .rightClick ? "Right-click" : "Click"
                 let norm = String(format: "(%.2f, %.2f)", click.x, click.y)
-                var detail = "\(kindLabel) at normalized \(norm)"
+                var detail = "\(kindLabel)"
+                if let target = click.targetElement {
+                    detail += " on `\(target.displayLabel)`"
+                }
+                detail += " at normalized \(norm)"
                 if log.captureWidth > 0, log.captureHeight > 0 {
                     let px = Int((click.x * log.captureWidth).rounded())
                     let py = Int((click.y * log.captureHeight).rounded())
@@ -165,6 +181,14 @@ public enum AgentPromptBuilder {
                     time: click.time,
                     order: 1,
                     line: "- `[\(DurationFormatter.string(seconds: click.time))]` **\(detail)**"
+                ))
+            }
+
+            for keystroke in log.keystrokes where keystroke.isShortcut {
+                entries.append(TimelineEntry(
+                    time: keystroke.time,
+                    order: 1,
+                    line: "- `[\(DurationFormatter.string(seconds: keystroke.time))]` **Shortcut:** `\(keystroke.label)`"
                 ))
             }
         }

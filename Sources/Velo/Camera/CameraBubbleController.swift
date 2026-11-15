@@ -29,9 +29,11 @@ final class CameraBubbleController {
     private var hasBeenPositioned = false
     private(set) var size: BubbleSize = .medium
     private(set) var autoFrameEnabled = true
+    private(set) var backgroundBlurEnabled = false
 
     var onHideRequested: (() -> Void)?
     var onToggleAutoFrame: (() -> Void)?
+    var onToggleBackgroundBlur: (() -> Void)?
     var isVisible: Bool { panel.isVisible }
     var windowID: CGWindowID { panel.windowID }
 
@@ -76,6 +78,15 @@ final class CameraBubbleController {
         bubbleView.updateFaceFraming(observation)
     }
 
+    func setBackgroundBlurEnabled(_ enabled: Bool) {
+        backgroundBlurEnabled = enabled
+        bubbleView.setBackgroundBlurEnabled(enabled)
+    }
+
+    func updateBlurredFrame(_ cgImage: CGImage?) {
+        bubbleView.updateBlurredFrame(cgImage)
+    }
+
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         for option in BubbleSize.allCases {
@@ -91,6 +102,11 @@ final class CameraBubbleController {
         autoFrame.representedObject = MenuTarget { [weak self] in self?.onToggleAutoFrame?() }
         autoFrame.target = autoFrame.representedObject as AnyObject
         menu.addItem(autoFrame)
+        let bgBlur = NSMenuItem(title: "Blur Background", action: #selector(MenuTarget.invoke(_:)), keyEquivalent: "")
+        bgBlur.state = backgroundBlurEnabled ? .on : .off
+        bgBlur.representedObject = MenuTarget { [weak self] in self?.onToggleBackgroundBlur?() }
+        bgBlur.target = bgBlur.representedObject as AnyObject
+        menu.addItem(bgBlur)
         let hide = NSMenuItem(title: "Hide Camera", action: #selector(MenuTarget.invoke(_:)), keyEquivalent: "")
         hide.representedObject = MenuTarget { [weak self] in self?.onHideRequested?() }
         hide.target = hide.representedObject as AnyObject
@@ -108,9 +124,11 @@ final class MenuTarget: NSObject {
 
 private final class CameraBubbleView: NSView {
     private let previewLayer: AVCaptureVideoPreviewLayer
+    private let blurredLayer = CALayer()
     private let ringLayer = CAShapeLayer()
 
     private var autoFrameEnabled = true
+    private var backgroundBlurEnabled = false
     private var smoothedCenter = CGPoint(x: 0.5, y: 0.5)
     private var smoothedZoom: CGFloat = 1.0
     private var frameAspectRatio: CGFloat = 16.0 / 9.0
@@ -131,6 +149,11 @@ private final class CameraBubbleView: NSView {
         // Mirror like every video-call app so movement feels natural.
         previewLayer.setAffineTransform(CGAffineTransform(scaleX: -1, y: 1))
         layer?.addSublayer(previewLayer)
+
+        blurredLayer.contentsGravity = .resizeAspectFill
+        blurredLayer.isHidden = true
+        blurredLayer.setAffineTransform(CGAffineTransform(scaleX: -1, y: 1))
+        layer?.addSublayer(blurredLayer)
 
         ringLayer.fillColor = nil
         ringLayer.strokeColor = NSColor.white.withAlphaComponent(0.9).cgColor
@@ -179,12 +202,29 @@ private final class CameraBubbleView: NSView {
         applyTransform(animated: true)
     }
 
+    func setBackgroundBlurEnabled(_ enabled: Bool) {
+        backgroundBlurEnabled = enabled
+        blurredLayer.isHidden = !enabled
+        if !enabled {
+            blurredLayer.contents = nil
+        }
+    }
+
+    func updateBlurredFrame(_ cgImage: CGImage?) {
+        guard backgroundBlurEnabled else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        blurredLayer.contents = cgImage
+        CATransaction.commit()
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.cornerRadius = bounds.width / 2
         previewLayer.frame = bounds
+        blurredLayer.frame = bounds
         ringLayer.frame = bounds
         ringLayer.path = CGPath(ellipseIn: bounds.insetBy(dx: 1.5, dy: 1.5), transform: nil)
         applyTransform(animated: false)
@@ -214,9 +254,11 @@ private final class CameraBubbleView: NSView {
             CATransaction.setAnimationDuration(0.22)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
             previewLayer.setAffineTransform(transform)
+            blurredLayer.setAffineTransform(transform)
             CATransaction.commit()
         } else {
             previewLayer.setAffineTransform(transform)
+            blurredLayer.setAffineTransform(transform)
         }
     }
 

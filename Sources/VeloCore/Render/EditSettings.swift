@@ -81,6 +81,8 @@ public struct BackdropStyle: Codable, Equatable, Sendable {
     /// Corner radius as a fraction of the video's shorter side (0...0.1).
     public var cornerRadius = 0.025
     public var shadow = true
+    /// Subtle 3D perspective tilt during zoomed regions (0 = flat, 1 = full).
+    public var tilt3D: Double = 0
 
     public init() {}
 
@@ -94,6 +96,7 @@ public struct BackdropStyle: Codable, Equatable, Sendable {
         padding = try c.decodeIfPresent(Double.self, forKey: .padding) ?? d.padding
         cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? d.cornerRadius
         shadow = try c.decodeIfPresent(Bool.self, forKey: .shadow) ?? d.shadow
+        tilt3D = try c.decodeIfPresent(Double.self, forKey: .tilt3D) ?? d.tilt3D
     }
 
     public var preset: Preset {
@@ -101,7 +104,7 @@ public struct BackdropStyle: Codable, Equatable, Sendable {
     }
 
     /// Whether this style changes the picture at all.
-    public var isVisible: Bool { enabled && (padding > 0.001 || cornerRadius > 0.001) }
+    public var isVisible: Bool { enabled && (padding > 0.001 || cornerRadius > 0.001 || tilt3D > 0.01) }
 }
 
 /// Non-destructive visual overlay placed in normalized video space (0...1, top-left origin).
@@ -191,8 +194,164 @@ public struct CursorStyle: Codable, Equatable, Sendable {
     public var smoothing = 0.08
     /// Soft pulse at every click; works with either cursor mode.
     public var highlightClicks = true
+    /// Subtle directional velocity trail during fast pointer sweeps.
+    public var motionBlur = false
+    /// Render active keystroke HUD pills over the exported video.
+    public var showKeystrokes = false
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let d = CursorStyle()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        renderCursor = try c.decodeIfPresent(Bool.self, forKey: .renderCursor) ?? d.renderCursor
+        size = try c.decodeIfPresent(Double.self, forKey: .size) ?? d.size
+        smoothing = try c.decodeIfPresent(Double.self, forKey: .smoothing) ?? d.smoothing
+        highlightClicks = try c.decodeIfPresent(Bool.self, forKey: .highlightClicks) ?? d.highlightClicks
+        motionBlur = try c.decodeIfPresent(Bool.self, forKey: .motionBlur) ?? d.motionBlur
+        showKeystrokes = try c.decodeIfPresent(Bool.self, forKey: .showKeystrokes) ?? d.showKeystrokes
+    }
+}
+
+/// A removed range (`start...end` in source video seconds) omitted via ripple cut.
+public struct CutRange: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var start: Double
+    public var end: Double
+
+    public init(id: UUID = UUID(), start: Double, end: Double) {
+        self.id = id
+        self.start = min(start, end)
+        self.end = max(start, end)
+    }
+
+    public var duration: Double { max(0, end - start) }
+}
+
+/// Playback speed multiplier over a source time window.
+public struct SpeedSegment: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var start: Double
+    public var end: Double
+    public var rate: Double
+
+    public init(id: UUID = UUID(), start: Double, end: Double, rate: Double = 2.0) {
+        self.id = id
+        self.start = min(start, end)
+        self.end = max(start, end)
+        self.rate = max(0.25, min(rate, 8.0))
+    }
+
+    public var duration: Double { max(0, end - start) }
+}
+
+/// Output canvas aspect ratio presets (including vertical social video).
+public enum AspectRatioPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case original
+    case landscape16x9
+    case vertical9x16
+    case square1x1
+    case portrait4x5
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .original: return "Original"
+        case .landscape16x9: return "16:9"
+        case .vertical9x16: return "9:16"
+        case .square1x1: return "1:1"
+        case .portrait4x5: return "4:5"
+        }
+    }
+
+    public var aspectValue: Double? {
+        switch self {
+        case .original: return nil
+        case .landscape16x9: return 16.0 / 9.0
+        case .vertical9x16: return 9.0 / 16.0
+        case .square1x1: return 1.0
+        case .portrait4x5: return 4.0 / 5.0
+        }
+    }
+
+    /// Computes an even-pixel canvas size matching this preset near the source resolution.
+    public func outputSize(for sourceSize: CGSize) -> CGSize {
+        guard let targetRatio = aspectValue, sourceSize.width > 0, sourceSize.height > 0 else {
+            return sourceSize
+        }
+        let maxLongEdge = max(sourceSize.width, sourceSize.height)
+        let width: Double
+        let height: Double
+        if targetRatio >= 1.0 {
+            width = min(max(maxLongEdge, 1280), 3840)
+            height = width / targetRatio
+        } else {
+            height = min(max(maxLongEdge, 1280), 3840)
+            width = height * targetRatio
+        }
+        return CGSize(
+            width: Double(VideoEncodingProfile.evenPixels(width)),
+            height: Double(VideoEncodingProfile.evenPixels(height))
+        )
+    }
+}
+
+/// Post-production audio enhancement options.
+public struct AudioStyle: Codable, Equatable, Sendable {
+    public var voiceIsolation = false
+    public var loudnessNormalize = false
+    public var autoDuckSystemAudio = false
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let d = AudioStyle()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        voiceIsolation = try c.decodeIfPresent(Bool.self, forKey: .voiceIsolation) ?? d.voiceIsolation
+        loudnessNormalize = try c.decodeIfPresent(Bool.self, forKey: .loudnessNormalize) ?? d.loudnessNormalize
+        autoDuckSystemAudio = try c.decodeIfPresent(Bool.self, forKey: .autoDuckSystemAudio) ?? d.autoDuckSystemAudio
+    }
+
+    public var isActive: Bool { voiceIsolation || loudnessNormalize || autoDuckSystemAudio }
+}
+
+/// Compositing layout when a separate `<name>.cam.mp4` track exists.
+public struct CameraLayerStyle: Codable, Equatable, Sendable {
+    public enum Layout: String, CaseIterable, Codable, Identifiable, Sendable {
+        case cornerBubble
+        case splitRight
+        case hidden
+
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .cornerBubble: return "Corner Bubble"
+            case .splitRight: return "Split Screen"
+            case .hidden: return "Hidden"
+            }
+        }
+    }
+
+    public var layout: Layout = .cornerBubble
+    /// Normalized anchor in frame coordinates when `layout == .cornerBubble`.
+    public var normalizedX: Double = 0.86
+    public var normalizedY: Double = 0.80
+    /// Diameter fraction relative to shorter output dimension (0.12...0.40).
+    public var sizeFraction: Double = 0.22
+    public var roundness: Double = 1.0
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let d = CameraLayerStyle()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        layout = (try? c.decodeIfPresent(Layout.self, forKey: .layout)) ?? d.layout
+        normalizedX = try c.decodeIfPresent(Double.self, forKey: .normalizedX) ?? d.normalizedX
+        normalizedY = try c.decodeIfPresent(Double.self, forKey: .normalizedY) ?? d.normalizedY
+        sizeFraction = try c.decodeIfPresent(Double.self, forKey: .sizeFraction) ?? d.sizeFraction
+        roundness = try c.decodeIfPresent(Double.self, forKey: .roundness) ?? d.roundness
+    }
 }
 
 /// Burned-in captions.
@@ -209,6 +368,11 @@ public struct CaptionStyle: Codable, Equatable, Sendable {
 public struct EditSettings: Codable, Equatable, Sendable {
     public var trimStart: Double?
     public var trimEnd: Double?
+    public var cutRanges: [CutRange] = []
+    public var speedSegments: [SpeedSegment] = []
+    public var globalSpeed: Double = 1.0
+
+    public var aspectRatio: AspectRatioPreset = .original
 
     public var zoomEnabled = true
     public var zoom = ZoomSettings()
@@ -218,7 +382,10 @@ public struct EditSettings: Codable, Equatable, Sendable {
     public var background = BackdropStyle()
     public var cursor = CursorStyle()
     public var captions = CaptionStyle()
+    public var audio = AudioStyle()
+    public var cameraLayer = CameraLayerStyle()
     public var annotations: [AnnotationOverlay] = []
+    public var chapters: [ChapterMarker]?
 
     public init() {}
 
@@ -226,7 +393,11 @@ public struct EditSettings: Codable, Equatable, Sendable {
     public init(log: InteractionLog?) {
         self.init()
         cursor.renderCursor = log?.systemCursorHidden ?? false
+        cursor.showKeystrokes = !(log?.keystrokes.isEmpty ?? true)
         zoomEnabled = !(log?.events.isEmpty ?? true)
+        if let chapters = log?.chapters, !chapters.isEmpty {
+            self.chapters = chapters
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -234,13 +405,20 @@ public struct EditSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         trimStart = try c.decodeIfPresent(Double.self, forKey: .trimStart)
         trimEnd = try c.decodeIfPresent(Double.self, forKey: .trimEnd)
+        cutRanges = try c.decodeIfPresent([CutRange].self, forKey: .cutRanges) ?? d.cutRanges
+        speedSegments = try c.decodeIfPresent([SpeedSegment].self, forKey: .speedSegments) ?? d.speedSegments
+        globalSpeed = try c.decodeIfPresent(Double.self, forKey: .globalSpeed) ?? d.globalSpeed
+        aspectRatio = (try? c.decodeIfPresent(AspectRatioPreset.self, forKey: .aspectRatio)) ?? d.aspectRatio
         zoomEnabled = try c.decodeIfPresent(Bool.self, forKey: .zoomEnabled) ?? d.zoomEnabled
         zoom = try c.decodeIfPresent(ZoomSettings.self, forKey: .zoom) ?? d.zoom
         zoomSegments = try c.decodeIfPresent([ZoomSegment].self, forKey: .zoomSegments)
         background = try c.decodeIfPresent(BackdropStyle.self, forKey: .background) ?? d.background
         cursor = try c.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? d.cursor
         captions = try c.decodeIfPresent(CaptionStyle.self, forKey: .captions) ?? d.captions
+        audio = try c.decodeIfPresent(AudioStyle.self, forKey: .audio) ?? d.audio
+        cameraLayer = try c.decodeIfPresent(CameraLayerStyle.self, forKey: .cameraLayer) ?? d.cameraLayer
         annotations = try c.decodeIfPresent([AnnotationOverlay].self, forKey: .annotations) ?? d.annotations
+        chapters = try c.decodeIfPresent([ChapterMarker].self, forKey: .chapters)
     }
 
     public static func sidecarURL(for videoURL: URL) -> URL {

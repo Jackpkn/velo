@@ -91,6 +91,15 @@ public struct RecordingOptions: Codable, Equatable {
     public var codec: VideoCodec = .h264
     public var showsCursor = true
 
+    // Advanced recording & workflow options
+    public var showKeystrokes = false
+    public var captureUIElements = true
+    public var separateCameraTrack = false
+    public var cameraBackgroundBlur = false
+    public var teleprompterEnabled = false
+    public var teleprompterText = ""
+    public var teleprompterWPM = 135
+
     public static let supportedFrameRates = [24, 30, 60]
     public static let supportedCountdowns = [0, 3, 5]
 
@@ -118,6 +127,13 @@ public struct RecordingOptions: Codable, Equatable {
         frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? defaults.frameRate
         codec = try c.decodeIfPresent(VideoCodec.self, forKey: .codec) ?? defaults.codec
         showsCursor = try c.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? defaults.showsCursor
+        showKeystrokes = try c.decodeIfPresent(Bool.self, forKey: .showKeystrokes) ?? defaults.showKeystrokes
+        captureUIElements = try c.decodeIfPresent(Bool.self, forKey: .captureUIElements) ?? defaults.captureUIElements
+        separateCameraTrack = try c.decodeIfPresent(Bool.self, forKey: .separateCameraTrack) ?? defaults.separateCameraTrack
+        cameraBackgroundBlur = try c.decodeIfPresent(Bool.self, forKey: .cameraBackgroundBlur) ?? defaults.cameraBackgroundBlur
+        teleprompterEnabled = try c.decodeIfPresent(Bool.self, forKey: .teleprompterEnabled) ?? defaults.teleprompterEnabled
+        teleprompterText = try c.decodeIfPresent(String.self, forKey: .teleprompterText) ?? defaults.teleprompterText
+        teleprompterWPM = try c.decodeIfPresent(Int.self, forKey: .teleprompterWPM) ?? defaults.teleprompterWPM
         sanitize()
     }
 
@@ -125,6 +141,7 @@ public struct RecordingOptions: Codable, Equatable {
     public mutating func sanitize() {
         if !Self.supportedFrameRates.contains(frameRate) { frameRate = 30 }
         countdownSeconds = min(max(countdownSeconds, 0), 10)
+        teleprompterWPM = min(max(teleprompterWPM, 60), 260)
     }
 }
 

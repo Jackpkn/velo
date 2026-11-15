@@ -8,6 +8,7 @@ public struct SharePageContext: Sendable {
     public var duration: Double
     public var recordedAt: Date
     public var transcript: Transcript?
+    public var chapters: [ChapterMarker]
 
     public init(
         title: String,
@@ -15,7 +16,8 @@ public struct SharePageContext: Sendable {
         isAudioOnly: Bool = false,
         duration: Double = 0,
         recordedAt: Date = Date(),
-        transcript: Transcript? = nil
+        transcript: Transcript? = nil,
+        chapters: [ChapterMarker] = []
     ) {
         self.title = title
         self.mediaURL = mediaURL
@@ -23,6 +25,7 @@ public struct SharePageContext: Sendable {
         self.duration = duration
         self.recordedAt = recordedAt
         self.transcript = transcript
+        self.chapters = chapters
     }
 }
 
@@ -46,6 +49,23 @@ public enum SharePageBuilder {
         let mediaTag = context.isAudioOnly
             ? "<audio id=\"player\" controls preload=\"metadata\" src=\"\(mediaURL)\"></audio>"
             : "<video id=\"player\" controls playsinline preload=\"metadata\" src=\"\(mediaURL)\"></video>"
+
+        let chaptersSection: String
+        if context.chapters.isEmpty {
+            chaptersSection = ""
+        } else {
+            let pills = context.chapters.sorted { $0.time < $1.time }.map { ch in
+                let stamp = escapeHTML(DurationFormatter.string(seconds: ch.time))
+                let chTitle = escapeHTML(ch.title)
+                let start = String(format: "%.2f", ch.time)
+                return "<button class=\"chapter\" data-start=\"\(start)\"><span class=\"ts\">\(stamp)</span> \(chTitle)</button>"
+            }.joined(separator: "\n")
+            chaptersSection = """
+            <div class="chapters">
+              \(pills)
+            </div>
+            """
+        }
 
         let transcriptSection: String
         if cues.isEmpty {
@@ -89,6 +109,10 @@ public enum SharePageBuilder {
             h1 { font-size: 17px; margin: 0 0 4px; }
             .meta { font-size: 13px; color: var(--muted); }
             .btn { display: inline-block; padding: 8px 14px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; font-size: 13px; font-weight: 600; }
+            .chapters { padding: 12px 20px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; }
+            .chapter { background: rgba(255,255,255,0.05); border: 1px solid var(--border); border-radius: 999px; color: var(--text); padding: 6px 12px; font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+            .chapter:hover { background: rgba(59,130,246,0.16); border-color: rgba(59,130,246,0.5); }
+            .chapter.active { background: rgba(59,130,246,0.22); border-color: var(--accent); }
             .transcript { padding: 16px; max-height: 78vh; display: flex; flex-direction: column; }
             .transcript h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
             .cues { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
@@ -109,6 +133,7 @@ public enum SharePageBuilder {
                 </div>
                 <a class="btn" href="\(mediaURL)" download>Download</a>
               </div>
+              \(chaptersSection)
             </section>
             \(transcriptSection)
           </main>
@@ -116,11 +141,12 @@ public enum SharePageBuilder {
             (function() {
               const p = document.getElementById('player');
               const cues = Array.from(document.querySelectorAll('.cue'));
-              cues.forEach(btn => btn.addEventListener('click', () => {
+              const chapters = Array.from(document.querySelectorAll('.chapter'));
+              cues.concat(chapters).forEach(btn => btn.addEventListener('click', () => {
                 p.currentTime = parseFloat(btn.dataset.start || '0');
                 p.play();
               }));
-              if (p && cues.length) {
+              if (p && (cues.length || chapters.length)) {
                 p.addEventListener('timeupdate', () => {
                   const t = p.currentTime;
                   cues.forEach(c => {
@@ -128,6 +154,11 @@ public enum SharePageBuilder {
                     const e = parseFloat(c.dataset.end || '0');
                     c.classList.toggle('active', t >= s && t < e);
                   });
+                  let activeIdx = -1;
+                  chapters.forEach((ch, idx) => {
+                    if (t >= parseFloat(ch.dataset.start || '0') - 0.1) activeIdx = idx;
+                  });
+                  chapters.forEach((ch, idx) => ch.classList.toggle('active', idx === activeIdx));
                 });
               }
             })();

@@ -44,6 +44,23 @@ struct ControlBarView: View {
                 .help(drawing.isDrawingMode ? "Finish drawing (Esc)" : "Draw on screen while recording")
             }
 
+            iconButton(
+                "bookmark",
+                help: coordinator.liveChapterCount > 0
+                    ? "Mark chapter (\(coordinator.liveChapterCount) added)"
+                    : "Mark chapter bookmark",
+                action: coordinator.markChapter
+            )
+            .keyboardShortcut("m", modifiers: [.command])
+
+            iconButton(
+                "gobackward.10",
+                help: coordinator.liveCutCount > 0
+                    ? "Cut last 10s mistake (\(coordinator.liveCutCount) marked)"
+                    : "Mark last 10 seconds to cut when editing",
+                action: coordinator.markCutLast10Seconds
+            )
+
             iconButton("trash", help: "Discard recording", action: coordinator.confirmCancel)
         }
         .buttonStyle(.plain)

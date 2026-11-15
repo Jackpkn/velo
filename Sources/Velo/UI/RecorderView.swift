@@ -10,6 +10,7 @@ struct RecorderView: View {
     let openLibrary: () -> Void
 
     @ViewState private var showingAppPicker = false
+    @ViewState private var showingTeleprompterEditor = false
 
     private var mode: CaptureMode { store.options.mode }
 
@@ -127,6 +128,10 @@ struct RecorderView: View {
                 if store.options.cameraEnabled {
                     devicePicker("Camera", selection: $store.options.cameraID, options: catalog.cameras)
                     autoFrameToggle
+                    Toggle("Blur camera background", isOn: $store.options.cameraBackgroundBlur)
+                        .help("Applies real-time person segmentation blur behind you.")
+                    Toggle("Editable camera track", isOn: $store.options.separateCameraTrack)
+                        .help("Records webcam separately so you can resize, split-screen, reposition, or hide it after recording.")
                     cameraEffectsRow
                 }
             }
@@ -181,6 +186,29 @@ struct RecorderView: View {
                     Text("Smooth cursor (added when editing)").tag(false)
                 }
                 .help("Smooth cursor hides the real pointer while recording; Velo then draws a gliding, resizable cursor from the recorded path.")
+                Toggle("Show keystrokes HUD", isOn: $store.options.showKeystrokes)
+                    .help("Displays pressed shortcuts cleanly on-screen and enables keystroke overlays in the editor.")
+                Toggle("Capture UI element labels", isOn: $store.options.captureUIElements)
+                    .help("Records accessibility names of clicked buttons & fields for AI agent handoff (requires Accessibility access).")
+            }
+            Toggle("Speaker teleprompter", isOn: $store.options.teleprompterEnabled)
+                .help("Shows a floating auto-scrolling script overlay excluded from recordings.")
+            if store.options.teleprompterEnabled {
+                LabeledContent("Script") {
+                    HStack(spacing: 8) {
+                        Text(store.options.teleprompterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? "Empty" : "\(store.options.teleprompterWPM) WPM")
+                            .foregroundStyle(.secondary)
+                        Button("Edit Script…") { showingTeleprompterEditor = true }
+                            .controlSize(.small)
+                    }
+                }
+                .sheet(isPresented: $showingTeleprompterEditor) {
+                    TeleprompterScriptSheet(
+                        text: $store.options.teleprompterText,
+                        wpm: $store.options.teleprompterWPM
+                    )
+                }
             }
             if mode != .audio {
                 Picker("Format", selection: $store.options.codec) {
@@ -364,5 +392,43 @@ struct AppInfo: Identifiable {
             return NSWorkspace.shared.icon(forFile: url.path)
         }
         return NSWorkspace.shared.icon(for: .application)
+    }
+}
+
+private struct TeleprompterScriptSheet: View {
+    @Binding var text: String
+    @Binding var wpm: Int
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Speaker Teleprompter Script")
+                    .font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            TextEditor(text: $text)
+                .font(.system(size: 14))
+                .frame(minWidth: 420, minHeight: 220)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+
+            HStack {
+                Text("Scroll speed")
+                Slider(
+                    value: Binding(get: { Double(wpm) }, set: { wpm = Int($0.rounded()) }),
+                    in: 60...260,
+                    step: 5
+                )
+                Text("\(wpm) WPM")
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 64, alignment: .trailing)
+            }
+        }
+        .padding(18)
     }
 }

@@ -150,19 +150,46 @@ struct CaptionsSection: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(captions.cues.enumerated()), id: \.offset) { _, cue in
-                                Button {
-                                    editor.seek(to: cue.start)
-                                } label: {
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text(DurationFormatter.string(seconds: cue.start))
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                        Text(cue.text).font(.callout).multilineTextAlignment(.leading)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
+                                let isCut = editor.settings.cutRanges.contains {
+                                    cue.start >= $0.start - 0.05 && cue.end <= $0.end + 0.05
                                 }
-                                .buttonStyle(.plain)
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Button {
+                                        editor.seek(to: cue.start)
+                                    } label: {
+                                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                            Text(DurationFormatter.string(seconds: cue.start))
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                            Text(cue.text)
+                                                .font(.callout)
+                                                .strikethrough(isCut)
+                                                .foregroundStyle(isCut ? .secondary : .primary)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        if isCut {
+                                            if let match = editor.settings.cutRanges.first(where: {
+                                                cue.start >= $0.start - 0.05 && cue.end <= $0.end + 0.05
+                                            }) {
+                                                editor.removeCut(match.id)
+                                            }
+                                        } else {
+                                            editor.addCut(start: cue.start, end: cue.end)
+                                        }
+                                    } label: {
+                                        Image(systemName: isCut ? "arrow.uturn.backward" : "scissors")
+                                            .font(.caption)
+                                            .foregroundStyle(isCut ? Color.accentColor : Color.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(isCut ? "Restore phrase" : "Cut phrase from video")
+                                }
                             }
                         }
                     }

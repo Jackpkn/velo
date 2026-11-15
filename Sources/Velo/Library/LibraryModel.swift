@@ -129,23 +129,30 @@ final class LibraryModel: ObservableObject {
         let plan = editor.makePlan()
         let isAudio = editor.recording.isAudioOnly
         let output = library.newRecordingURL(suffix: "(edited)", pathExtension: isAudio ? "m4a" : "mp4")
-        let range = trim.isFullRange ? nil : CMTimeRange(
-            start: CMTime(seconds: trim.start, preferredTimescale: 600),
-            end: CMTime(seconds: trim.end, preferredTimescale: 600)
-        )
 
         do {
             if isAudio {
-                // No picture to render: a straight audio trim.
-                try await MediaProcessor.trim(editor.recording.url, to: output, start: trim.start, end: trim.end)
+                let timelineChanged = !editor.timelinePlan.isIdentity(forSourceDuration: editor.duration)
+                if !timelineChanged && !editor.settings.audio.isActive {
+                    try await MediaProcessor.trim(editor.recording.url, to: output, start: trim.start, end: trim.end)
+                } else {
+                    let temp = library.newCaptureURL(pathExtension: "m4a")
+                    try await MediaProcessor.trim(editor.recording.url, to: temp, start: trim.start, end: trim.end)
+                    if editor.settings.audio.isActive {
+                        try await AudioEnhancer.processVideoPreservingTrack(input: temp, style: editor.settings.audio, to: output)
+                        try? FileManager.default.removeItem(at: temp)
+                    } else {
+                        try FileManager.default.moveItem(at: temp, to: output)
+                    }
+                }
             } else {
-                try await renderVideo(editor, plan: plan, range: range, to: output)
+                try await renderVideo(editor, plan: plan, to: output)
             }
             if let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: editor.recording.url)) {
                 try? transcript.trimmed(start: trim.start, end: trim.end).write(to: Transcript.sidecarURL(for: output))
             }
-            // Keep clicks/cursor for re-editing when the picture wasn't transformed.
-            if !isAudio, plan.isIdentity, var log = editor.log {
+            // Keep clicks/cursor for re-editing when the picture/timeline wasn't transformed.
+            if !isAudio, plan.isIdentity, editor.timelinePlan.isIdentity(forSourceDuration: editor.duration), var log = editor.log {
                 log = log.trimmed(start: trim.start, end: trim.end)
                 try? log.write(to: RecordingLibrary.sidecarURL(for: output))
             }
@@ -158,11 +165,41 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    private func renderVideo(_ editor: EditorModel, plan: RenderPlan, range: CMTimeRange?, to output: URL) async throws {
-        try await RenderPipeline.export(editor.recording.url, plan: plan, timeRange: range, to: output) { progress in
+    private func renderVideo(_ editor: EditorModel, plan: RenderPlan, to output: URL) async throws {
+        try await RenderPipeline.exportEdited(editor.recording.url, settings: editor.settings, plan: plan, to: output) { progress in
             Task { @MainActor in
                 if case .exporting = self.activity { self.activity = .exporting(progress) }
             }
+        }
+    }
+
+    /// Exports an edited video clip as a lightweight looping animated GIF and reveals it in Finder.
+    func exportGIF(_ editor: EditorModel) async -> URL? {
+        guard !isBusy, !editor.recording.isAudioOnly else { return nil }
+        activity = .exporting(0)
+        defer { activity = nil }
+
+        let destination = library.newRecordingURL(pathExtension: "gif")
+        let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: editor.recording.url))
+        do {
+            try await GIFExporter.export(
+                videoURL: editor.recording.url,
+                settings: editor.settings,
+                log: editor.log,
+                transcript: transcript,
+                to: destination
+            ) { progress in
+                Task { @MainActor in
+                    if case .exporting = self.activity { self.activity = .exporting(progress) }
+                }
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            notice = "Animated GIF exported (\(destination.lastPathComponent))"
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            errorMessage = "Couldn't export GIF: \(error.localizedDescription)"
+            return nil
         }
     }
 
@@ -253,6 +290,9 @@ final class LibraryModel: ObservableObject {
             var pageKey: String?
             if sharing.uploadSharePage {
                 let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: recording.url))
+                let editSettings = try? EditSettings.read(from: EditSettings.sidecarURL(for: recording.url))
+                let log = try? InteractionLog.read(from: recording.sidecarURL)
+                let chapters = editSettings?.chapters ?? log?.chapters ?? []
                 let asset = AVURLAsset(url: recording.url)
                 let durationTime = try? await asset.load(.duration)
                 let duration = (durationTime?.isNumeric == true) ? (durationTime?.seconds ?? 0) : 0
@@ -262,7 +302,8 @@ final class LibraryModel: ObservableObject {
                     isAudioOnly: recording.isAudioOnly,
                     duration: duration,
                     recordedAt: recording.createdAt,
-                    transcript: transcript
+                    transcript: transcript,
+                    chapters: chapters
                 ))
                 let tempHTML = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString)

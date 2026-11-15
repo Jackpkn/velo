@@ -59,8 +59,9 @@ public enum RecordingNaming {
 public struct RecordingLibrary {
     public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
     public static let audioExtensions: Set<String> = ["m4a"]
-    public static var mediaExtensions: Set<String> { videoExtensions.union(audioExtensions) }
+    public static let mediaExtensions: Set<String> = videoExtensions.union(audioExtensions)
     public static let sidecarSuffix = ".velo.json"
+    public static let cameraSuffix = ".cam.mp4"
 
     public let directory: URL
     private let fileManager: FileManager
@@ -82,6 +83,11 @@ public struct RecordingLibrary {
     public static func sidecarURL(for videoURL: URL) -> URL {
         let base = videoURL.deletingPathExtension().lastPathComponent
         return videoURL.deletingLastPathComponent().appendingPathComponent(base + sidecarSuffix)
+    }
+
+    public static func cameraURL(for videoURL: URL) -> URL {
+        let base = videoURL.deletingPathExtension().lastPathComponent
+        return videoURL.deletingLastPathComponent().appendingPathComponent(base + cameraSuffix)
     }
 
     public func prepare() throws {
@@ -112,7 +118,10 @@ public struct RecordingLibrary {
             options: [.skipsHiddenFiles]
         )
         return urls
-            .filter { Self.mediaExtensions.contains($0.pathExtension.lowercased()) }
+            .filter {
+                Self.mediaExtensions.contains($0.pathExtension.lowercased())
+                    && !$0.lastPathComponent.hasSuffix(Self.cameraSuffix)
+            }
             .compactMap { url -> Recording? in
                 guard let values = try? url.resourceValues(forKeys: Set(keys)),
                       values.isRegularFile == true
@@ -126,11 +135,17 @@ public struct RecordingLibrary {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    /// Moves a recording and its sidecar to the Trash (recoverable by the user).
+    /// Moves a recording and its sidecar(s) to the Trash (recoverable by the user).
     public func trash(_ recording: Recording) throws {
         try fileManager.trashItem(at: recording.url, resultingItemURL: nil)
-        if fileManager.fileExists(atPath: recording.sidecarURL.path) {
-            try fileManager.trashItem(at: recording.sidecarURL, resultingItemURL: nil)
+        let extras = [
+            recording.sidecarURL,
+            EditSettings.sidecarURL(for: recording.url),
+            Transcript.sidecarURL(for: recording.url),
+            Self.cameraURL(for: recording.url),
+        ]
+        for extra in extras where fileManager.fileExists(atPath: extra.path) {
+            try? fileManager.trashItem(at: extra, resultingItemURL: nil)
         }
     }
 

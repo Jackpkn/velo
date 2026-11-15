@@ -185,6 +185,8 @@ public struct VeloMCPServer: Sendable {
                 "isAudioOnly": rec.isAudioOnly,
                 "hasTranscript": transcript != nil && !(transcript?.isEmpty ?? true),
                 "clickCount": log?.events.count ?? 0,
+                "keystrokeCount": log?.keystrokes.count ?? 0,
+                "chapterCount": log?.chapters.count ?? 0,
                 "apps": apps,
                 "urls": urls,
             ]
@@ -203,16 +205,22 @@ public struct VeloMCPServer: Sendable {
         }
 
         let log = try? InteractionLog.read(from: recording.sidecarURL)
+        let edit = try? EditSettings.read(from: EditSettings.sidecarURL(for: recording.url))
         let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: recording.url))
         let duration = await loadDuration(of: recording.url) ?? log?.duration ?? transcript?.duration ?? 0
+        let chapters = edit?.chapters ?? log?.chapters ?? []
 
         var payload: [String: Any] = [
             "title": recording.title,
+            "suggestedTitle": RecordingTitleGenerator.suggestTitle(log: log, transcript: transcript),
             "path": recording.url.path,
             "createdAt": ISO8601DateFormatter().string(from: recording.createdAt),
             "durationSeconds": duration,
             "isAudioOnly": recording.isAudioOnly,
         ]
+        if !chapters.isEmpty {
+            payload["chapters"] = chapters.map { ["time": $0.time, "title": $0.title] as [String: Any] }
+        }
         if let log, let data = try? encoder.encode(log),
            let json = try? JSONSerialization.jsonObject(with: data) {
             payload["interactions"] = json

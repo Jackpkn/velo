@@ -13,11 +13,65 @@ struct TimelineView: View {
                 currentTime: editor.currentTime,
                 onScrub: editor.seek(to:)
             )
+            if !editor.settings.cutRanges.isEmpty || !editor.settings.speedSegments.isEmpty || !editor.effectiveChapters.isEmpty {
+                TimelineMarksLane(editor: editor)
+                    .padding(.horizontal, TrimSlider.handleWidth)
+            }
             if showsZoomLane {
                 ZoomLane(editor: editor)
                     .padding(.horizontal, TrimSlider.handleWidth)
             }
         }
+    }
+}
+
+/// Visual strip showing cut-out spans (red), speed ramps (cyan), and chapter bookmarks (amber).
+private struct TimelineMarksLane: View {
+    @ObservedObject var editor: EditorModel
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let total = max(editor.duration, 0.01)
+
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(.quaternary.opacity(0.4))
+
+                ForEach(editor.settings.cutRanges) { cut in
+                    let x = CGFloat(cut.start / total) * w
+                    let span = max(4, CGFloat(cut.duration / total) * w)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color.red.opacity(0.55))
+                        .frame(width: span, height: 14)
+                        .offset(x: x)
+                        .onTapGesture { editor.removeCut(cut.id) }
+                        .help("Cut \(DurationFormatter.string(seconds: cut.start))–\(DurationFormatter.string(seconds: cut.end)) (click to restore)")
+                }
+
+                ForEach(editor.settings.speedSegments) { seg in
+                    let x = CGFloat(seg.start / total) * w
+                    let span = max(6, CGFloat(seg.duration / total) * w)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color.cyan.opacity(0.55))
+                        .frame(width: span, height: 14)
+                        .offset(x: x)
+                        .onTapGesture { editor.removeSpeedSegment(seg.id) }
+                        .help("\(seg.rate.formatted(.number.precision(.fractionLength(0...1))))× speed ramp (click to remove)")
+                }
+
+                ForEach(editor.effectiveChapters) { ch in
+                    let x = CGFloat(ch.time / total) * w
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 8, height: 8)
+                        .offset(x: max(0, min(w - 8, x - 4)))
+                        .onTapGesture { editor.seek(to: ch.time) }
+                        .help("\(ch.title) (\(DurationFormatter.string(seconds: ch.time)))")
+                }
+            }
+        }
+        .frame(height: 14)
     }
 }
 

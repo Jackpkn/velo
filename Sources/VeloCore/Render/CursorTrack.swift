@@ -75,4 +75,13 @@ public struct CursorTrack: Equatable, Sendable {
         return (xs[lower] + (xs[lower + 1] - xs[lower]) * t,
                 ys[lower] + (ys[lower + 1] - ys[lower]) * t)
     }
+
+    /// Instantaneous pointer velocity in normalized units per second.
+    public func velocity(at time: Double) -> (dx: Double, dy: Double) {
+        let dt = 0.025
+        guard let a = position(at: time - dt), let b = position(at: time + dt) else {
+            return (0, 0)
+        }
+        return ((b.x - a.x) / (2 * dt), (b.y - a.y) / (2 * dt))
+    }
 }

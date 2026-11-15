@@ -13,19 +13,104 @@ struct InspectorView: View {
 
     var body: some View {
         Form {
-            // Audio recordings have no picture: only captions, AI prompt and export apply.
+            // Audio recordings have no picture: only timeline cuts/speed, audio, captions, AI prompt and export apply.
             if !editor.recording.isAudioOnly {
+                framingAndTimelineSection
                 zoomSection
                 backgroundSection
+                if editor.hasSeparateCameraTrack {
+                    cameraLayerSection
+                }
                 annotationsSection
                 cursorSection
+            } else {
+                cutsAndSpeedSection
             }
+            audioPolishSection
+            chaptersSection
             CaptionsSection(editor: editor, captions: captions)
             agentSection
             exportSection
         }
         .formStyle(.grouped)
         .frame(width: 300)
+    }
+
+    // MARK: - Framing, Cuts & Speed
+
+    @ViewBuilder
+    private var framingAndTimelineSection: some View {
+        Section("Canvas & Speed") {
+            Picker("Aspect ratio", selection: $editor.settings.aspectRatio) {
+                ForEach(AspectRatioPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            speedAndCutControls
+        }
+    }
+
+    @ViewBuilder
+    private var cutsAndSpeedSection: some View {
+        Section("Cuts & Speed") {
+            speedAndCutControls
+        }
+    }
+
+    @ViewBuilder
+    private var speedAndCutControls: some View {
+        Picker("Playback speed", selection: $editor.settings.globalSpeed) {
+            Text("0.75×").tag(0.75)
+            Text("1×").tag(1.0)
+            Text("1.25×").tag(1.25)
+            Text("1.5×").tag(1.5)
+            Text("2×").tag(2.0)
+        }
+
+        HStack(spacing: 6) {
+            Button {
+                Task {
+                    let count = await editor.autoDetectSilences(transcript: captions.transcript)
+                    library.notice = count > 0 ? "Cut \(count) silent pause\(count == 1 ? "" : "s")" : "No long pauses found"
+                }
+            } label: {
+                Label("Drop Silences", systemImage: "waveform.badge.minus")
+                    .frame(maxWidth: .infinity)
+            }
+            .help("Finds silent pauses via speech transcript or audio levels and cuts them out non-destructively.")
+
+            Button {
+                editor.autoDetectSpeedups(transcript: captions.transcript)
+                let count = editor.settings.speedSegments.count
+                library.notice = count > 0 ? "Sped up \(count) idle gap\(count == 1 ? "" : "s")" : "No long idle gaps found"
+            } label: {
+                Label("Auto-Speed Idle", systemImage: "forward.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .help("Speeds up idle pauses between clicks & speech at 2.5×.")
+        }
+        .controlSize(.small)
+
+        if !editor.settings.cutRanges.isEmpty {
+            HStack {
+                Text("\(editor.settings.cutRanges.count) cut span\(editor.settings.cutRanges.count == 1 ? "" : "s")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Clear Cuts") { editor.clearCuts() }
+                    .controlSize(.small)
+            }
+        }
+        if !editor.settings.speedSegments.isEmpty {
+            HStack {
+                Text("\(editor.settings.speedSegments.count) speed ramp\(editor.settings.speedSegments.count == 1 ? "" : "s")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Reset Ramps") { editor.settings.speedSegments.removeAll() }
+                    .controlSize(.small)
+            }
+        }
     }
 
     // MARK: - Zoom
@@ -82,6 +167,9 @@ struct InspectorView: View {
                     Slider(value: $editor.settings.background.cornerRadius, in: 0...0.08)
                 }
                 Toggle("Shadow", isOn: $editor.settings.background.shadow)
+                LabeledContent("3D Tilt") {
+                    Slider(value: $editor.settings.background.tilt3D, in: 0...1)
+                }
 
                 HStack {
                     Button("Choose Image…") { pickBackgroundImage() }
@@ -162,6 +250,25 @@ struct InspectorView: View {
                 }
             }
             .controlSize(.small)
+
+            Button {
+                Task {
+                    let count = await editor.scanAndBlurSecrets()
+                    library.notice = count > 0
+                        ? "Auto-blurred \(count) detected secret\(count == 1 ? "" : "s")"
+                        : "No API keys, tokens, or emails detected"
+                }
+            } label: {
+                if editor.isScanningSecrets {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Auto-Blur Secrets & PII", systemImage: "eye.slash.fill")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .controlSize(.small)
+            .disabled(editor.isScanningSecrets)
+            .help("Uses on-device Vision OCR to detect API keys, JWTs, credentials, and emails, then applies timed blur redactions.")
 
             ForEach(editor.settings.annotations) { item in
                 HStack {
@@ -328,6 +435,103 @@ struct InspectorView: View {
         .frame(width: 380)
     }
 
+    // MARK: - Camera Layer (separate .cam.mp4)
+
+    private var cameraLayerSection: some View {
+        Section("Camera Layer") {
+            Picker("Layout", selection: $editor.settings.cameraLayer.layout) {
+                ForEach(CameraLayerStyle.Layout.allCases) { layout in
+                    Text(layout.label).tag(layout)
+                }
+            }
+            if editor.settings.cameraLayer.layout == .cornerBubble {
+                LabeledContent("Size") {
+                    Slider(value: $editor.settings.cameraLayer.sizeFraction, in: 0.14...0.36)
+                }
+                HStack(spacing: 6) {
+                    Text("Corner").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Bottom Left") {
+                        editor.settings.cameraLayer.normalizedX = 0.14
+                        editor.settings.cameraLayer.normalizedY = 0.80
+                    }
+                    Button("Bottom Right") {
+                        editor.settings.cameraLayer.normalizedX = 0.86
+                        editor.settings.cameraLayer.normalizedY = 0.80
+                    }
+                    Button("Top Right") {
+                        editor.settings.cameraLayer.normalizedX = 0.86
+                        editor.settings.cameraLayer.normalizedY = 0.20
+                    }
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    // MARK: - Audio Polish
+
+    private var audioPolishSection: some View {
+        Section("Audio Enhancement") {
+            Toggle("Voice isolation", isOn: $editor.settings.audio.voiceIsolation)
+                .help("Applies a high-pass filter & soft noise gate to reduce room noise during export.")
+            Toggle("Normalize loudness", isOn: $editor.settings.audio.loudnessNormalize)
+                .help("Levels speech volume to a consistent broadcast loudness target on export.")
+            Toggle("Auto-duck system audio", isOn: $editor.settings.audio.autoDuckSystemAudio)
+                .help("Automatically lowers background system sound whenever you speak on mic.")
+        }
+    }
+
+    // MARK: - Chapters
+
+    private var chaptersSection: some View {
+        Section("Chapters") {
+            HStack(spacing: 6) {
+                Button {
+                    editor.addChapter()
+                } label: {
+                    Label("Mark at Playhead", systemImage: "bookmark")
+                        .frame(maxWidth: .infinity)
+                }
+                Button {
+                    let count = editor.generateAutoChapters(transcript: captions.transcript)
+                    library.notice = count > 0 ? "Generated \(count) chapter\(count == 1 ? "" : "s")" : "No window transitions to split"
+                } label: {
+                    Label("Auto-Chapters", systemImage: "wand.and.stars")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .controlSize(.small)
+
+            ForEach(editor.effectiveChapters) { chapter in
+                HStack(spacing: 6) {
+                    Button {
+                        editor.seek(to: chapter.time)
+                    } label: {
+                        Text(DurationFormatter.string(seconds: chapter.time))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    TextField("Title", text: Binding(
+                        get: { chapter.title },
+                        set: { editor.updateChapter(chapter.id, title: $0) }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+
+                    Button(role: .destructive) {
+                        editor.removeChapter(chapter.id)
+                    } label: {
+                        Image(systemName: "trash").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
     // MARK: - Cursor
 
     private var cursorSection: some View {
@@ -342,7 +546,11 @@ struct InspectorView: View {
                     LabeledContent("Smoothness") {
                         Slider(value: $editor.settings.cursor.smoothing, in: 0...0.25)
                     }
+                    Toggle("Cursor motion blur", isOn: $editor.settings.cursor.motionBlur)
                 }
+            }
+            if !(editor.log?.keystrokes.isEmpty ?? true) {
+                Toggle("Show keystrokes HUD", isOn: $editor.settings.cursor.showKeystrokes)
             }
         } header: {
             Text("Cursor")
@@ -381,6 +589,29 @@ struct InspectorView: View {
             .buttonStyle(.borderedProminent)
             .disabled(!editor.hasEdits || library.isBusy)
             .help(editor.hasEdits ? "Save a new video with your edits. The original stays untouched." : "Make an edit to export a new version")
+
+            if !editor.recording.isAudioOnly {
+                HStack(spacing: 6) {
+                    Button {
+                        Task { await library.exportGIF(editor) }
+                    } label: {
+                        Label("Export GIF", systemImage: "photo.on.rectangle.angled")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(library.isBusy)
+
+                    Button {
+                        let title = RecordingTitleGenerator.suggestTitle(log: editor.log, transcript: captions.transcript)
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(title, forType: .string)
+                        library.notice = "Copied title: \(title)"
+                    } label: {
+                        Label("Suggest Title", systemImage: "text.badge.star")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .controlSize(.small)
+            }
 
             if let record = library.shareRecord(for: editor.recording) {
                 HStack {

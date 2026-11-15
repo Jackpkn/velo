@@ -39,10 +39,16 @@ public struct RenderPlan: @unchecked Sendable {
     public var cursorTrack: CursorTrack?
     public var cursorImage: CursorImage?
     public var cursorScale = 1.0
+    public var cursorMotionBlur = false
     /// Clicks to highlight; empty disables highlights.
     public var clicks: [InteractionEvent] = []
+    public var keystrokes: [KeystrokeEvent] = []
     public var captions: [CaptionOverlay] = []
     public var annotations: [AnnotationOverlay] = []
+    public var aspectRatio: AspectRatioPreset = .original
+    public var outputSize: CGSize?
+    public var cameraLayer = CameraLayerStyle()
+    public var hasSeparateCameraTrack = false
     /// Width of the captured region in points, used to size cursor/pulses like on screen.
     public var captureWidthPoints = 0.0
 
@@ -50,21 +56,38 @@ public struct RenderPlan: @unchecked Sendable {
 
     /// True when rendering would return the source unchanged (lets export take the fast path).
     public var isIdentity: Bool {
-        (zoom?.isEmpty ?? true) && !background.isVisible && clicks.isEmpty && captions.isEmpty
-            && annotations.isEmpty && (cursorTrack == nil || cursorImage == nil)
+        (zoom?.isEmpty ?? true)
+            && !background.isVisible
+            && clicks.isEmpty
+            && keystrokes.isEmpty
+            && captions.isEmpty
+            && annotations.isEmpty
+            && aspectRatio == .original
+            && !hasSeparateCameraTrack
+            && (cursorTrack == nil || cursorImage == nil)
     }
 }
 
-/// Renders an edited frame: blur redactions → annotations → cursor & click pulses → zoom → background frame → captions.
+/// Renders an edited frame: blur redactions → annotations → cursor & click pulses → zoom/reframe → background frame → camera layer → keystrokes → captions.
 public enum Compositor {
     static let pulseDuration = 0.5
 
-    public static func render(_ source: CIImage, at time: Double, plan: RenderPlan) -> CIImage {
+    public static func render(
+        _ source: CIImage,
+        at time: Double,
+        plan: RenderPlan,
+        cameraImage: CIImage? = nil
+    ) -> CIImage {
         let extent = source.extent
-        guard extent.width > 0, extent.height > 0, !plan.isIdentity else { return source }
+        let targetSize = plan.outputSize ?? (plan.aspectRatio != .original ? plan.aspectRatio.outputSize(for: extent.size) : extent.size)
+        guard extent.width > 0, extent.height > 0 else { return source }
+        if plan.isIdentity && cameraImage == nil { return source }
 
         let size = extent.size
         let frame = CGRect(origin: .zero, size: size)
+        let outSize = targetSize.width > 0 && targetSize.height > 0 ? targetSize : size
+        let outFrame = CGRect(origin: .zero, size: outSize)
+
         var content = source.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
         // Pixels per on-screen point, so overlays look as big as they did live.
         let ppp = plan.captureWidthPoints > 0 ? size.width / plan.captureWidthPoints : 2
@@ -73,12 +96,50 @@ public enum Compositor {
         content = drawGraphicAnnotations(on: content, at: time, plan: plan, size: size, ppp: ppp)
         content = drawClickPulses(on: content, at: time, plan: plan, size: size, ppp: ppp)
         content = drawCursor(on: content, at: time, plan: plan, size: size, ppp: ppp)
-        content = applyZoom(to: content, at: time, plan: plan, frame: frame)
-        var output = applyBackground(to: content, style: plan.background, customImage: plan.customBackdropImage, frame: frame)
-        output = drawCaptions(on: output, at: time, plan: plan, size: size)
+
+        let zoomState = plan.zoom?.state(at: time)
+        let zoomProgress: CGFloat = {
+            guard let s = zoomState, s.scale > 1.001, let settings = plan.zoom?.settings else { return 0 }
+            let denom = max(settings.scale - 1.0, 0.25)
+            return CGFloat(min(max((s.scale - 1.0) / denom, 0), 1))
+        }()
+
+        content = applyZoomAndReframe(to: content, at: time, plan: plan, sourceFrame: frame, targetFrame: outFrame, zoomState: zoomState)
+
+        let normalizedCamera = cameraImage.map { cam in
+            cam.transformed(by: CGAffineTransform(translationX: -cam.extent.minX, y: -cam.extent.minY))
+        }
+
+        let effectiveFrame: CGRect
+        if plan.cameraLayer.layout == .splitRight, normalizedCamera != nil {
+            effectiveFrame = CGRect(x: 0, y: 0, width: (outFrame.width * 0.68).rounded(), height: outFrame.height)
+            content = fitFill(content, into: effectiveFrame)
+        } else {
+            effectiveFrame = outFrame
+        }
+
+        var output = applyBackground(
+            to: content,
+            style: plan.background,
+            customImage: plan.customBackdropImage,
+            frame: effectiveFrame,
+            canvasFrame: outFrame,
+            zoomProgress: zoomProgress,
+            focusX: zoomState?.focusX ?? 0.5
+        )
+        if let normalizedCamera {
+            output = drawCameraLayer(
+                normalizedCamera,
+                onto: output,
+                style: plan.cameraLayer,
+                canvasFrame: outFrame
+            )
+        }
+        output = drawKeystrokes(on: output, at: time, plan: plan, size: outSize)
+        output = drawCaptions(on: output, at: time, plan: plan, size: outSize)
 
         return output
-            .cropped(to: frame)
+            .cropped(to: outFrame)
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
     }
 
@@ -167,73 +228,268 @@ public enum Compositor {
             x: tip.x - cursor.hotspot.x * scale,
             y: tip.y - (imageSize.height - cursor.hotspot.y) * scale
         )
-        let placed = cursor.image
+        var placed = cursor.image
             .transformed(by: CGAffineTransform(translationX: -cursor.image.extent.minX, y: -cursor.image.extent.minY))
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+        if plan.cursorMotionBlur {
+            let v = track.velocity(at: time)
+            let speed = hypot(v.dx, v.dy)
+            if speed > 0.25 {
+                let radius = min(14.0, (speed - 0.25) * 8.0) * Double(ppp)
+                // Core Image Y is flipped relative to normalized top-left velocity
+                let angle = atan2(-v.dy, v.dx)
+                if let blurred = CIFilter(name: "CIMotionBlur", parameters: [
+                    kCIInputImageKey: placed,
+                    kCIInputRadiusKey: radius,
+                    kCIInputAngleKey: angle,
+                ])?.outputImage {
+                    placed = blurred
+                }
+            }
+        }
+        placed = placed.transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
         return placed.composited(over: image)
     }
 
-    private static func applyZoom(to image: CIImage, at time: Double, plan: RenderPlan, frame: CGRect) -> CIImage {
-        guard let zoom = plan.zoom else { return image.cropped(to: frame) }
-        let state = zoom.state(at: time)
-        guard state.scale > 1.001 else { return image.cropped(to: frame) }
+    private static func applyZoomAndReframe(
+        to image: CIImage,
+        at time: Double,
+        plan: RenderPlan,
+        sourceFrame: CGRect,
+        targetFrame: CGRect,
+        zoomState: ZoomState?
+    ) -> CIImage {
+        let needsAspectCrop = abs(sourceFrame.width - targetFrame.width) > 1.5
+            || abs(sourceFrame.height - targetFrame.height) > 1.5
+        let scaleValue = zoomState?.scale ?? 1.0
 
-        // visibleRect is top-left based; Core Image is bottom-left based.
-        let visible = state.visibleRect(in: frame.size)
-        let originY = frame.height - visible.maxY
-        let s = CGFloat(state.scale)
+        guard scaleValue > 1.001 || needsAspectCrop else {
+            return image.cropped(to: targetFrame)
+        }
+
+        // Determine focus anchor (zoom focus when zooming, else smoothed cursor, else center).
+        let cursorPos = plan.cursorTrack?.position(at: time)
+        let focusX: CGFloat
+        let focusY: CGFloat
+        if let zoomState, scaleValue > 1.001 {
+            focusX = CGFloat(zoomState.focusX)
+            focusY = CGFloat(zoomState.focusY)
+        } else if let cursorPos, (0...1).contains(cursorPos.x), (0...1).contains(cursorPos.y) {
+            focusX = CGFloat(cursorPos.x)
+            focusY = CGFloat(cursorPos.y)
+        } else {
+            focusX = 0.5
+            focusY = 0.5
+        }
+
+        // Start with the zoom crop in top-left source coordinates, then adapt its aspect to targetFrame.
+        let zoomCrop = zoomState?.visibleRect(in: sourceFrame.size) ?? sourceFrame
+        let targetAspect = targetFrame.width / max(targetFrame.height, 1)
+        let cropAspect = zoomCrop.width / max(zoomCrop.height, 1)
+
+        var visible = zoomCrop
+        if abs(targetAspect - cropAspect) > 0.01 {
+            if cropAspect > targetAspect {
+                let newW = visible.height * targetAspect
+                let cx = min(max(focusX * sourceFrame.width, newW / 2), sourceFrame.width - newW / 2)
+                visible = CGRect(x: cx - newW / 2, y: visible.minY, width: newW, height: visible.height)
+            } else {
+                let newH = visible.width / targetAspect
+                let cy = min(max(focusY * sourceFrame.height, newH / 2), sourceFrame.height - newH / 2)
+                visible = CGRect(x: visible.minX, y: cy - newH / 2, width: visible.width, height: newH)
+            }
+        }
+
+        // Top-left visible -> Core Image bottom-left origin, scaled to fill targetFrame cleanly.
+        let originY = sourceFrame.height - visible.maxY
+        let sx = targetFrame.width / max(visible.width, 1)
+        let sy = targetFrame.height / max(visible.height, 1)
         let transform = CGAffineTransform(translationX: -visible.minX, y: -originY)
-            .concatenating(CGAffineTransform(scaleX: s, y: s))
+            .concatenating(CGAffineTransform(scaleX: sx, y: sy))
         return image
-            .cropped(to: frame)
-            .clampedToExtent() // avoids soft edges from resampling
+            .cropped(to: sourceFrame)
+            .clampedToExtent()
             .transformed(by: transform, highQualityDownsample: true)
-            .cropped(to: frame)
+            .cropped(to: targetFrame)
+    }
+
+    private static func fitFill(_ image: CIImage, into rect: CGRect) -> CIImage {
+        let ext = image.extent
+        guard ext.width > 0, ext.height > 0 else { return image }
+        let s = max(rect.width / ext.width, rect.height / ext.height)
+        let w = ext.width * s
+        let h = ext.height * s
+        let dx = rect.minX + (rect.width - w) / 2 - ext.minX * s
+        let dy = rect.minY + (rect.height - h) / 2 - ext.minY * s
+        return image
+            .transformed(by: CGAffineTransform(scaleX: s, y: s), highQualityDownsample: true)
+            .transformed(by: CGAffineTransform(translationX: dx, y: dy))
+            .cropped(to: rect)
     }
 
     private static func applyBackground(
         to image: CIImage,
         style: BackdropStyle,
         customImage: CIImage?,
-        frame: CGRect
+        frame: CGRect,
+        canvasFrame: CGRect,
+        zoomProgress: CGFloat,
+        focusX: Double
     ) -> CIImage {
-        guard style.isVisible else { return image }
-        let pad = CGFloat(min(max(style.padding, 0), 0.25))
-        let scale = 1 - 2 * pad
+        guard style.isVisible || abs(canvasFrame.width - frame.width) > 1.5 else {
+            return applyTilt3DIfNeeded(to: image, in: frame, style: style, zoomProgress: zoomProgress, focusX: focusX)
+        }
+        let pad = style.enabled ? CGFloat(min(max(style.padding, 0), 0.25)) : 0
+        let scaleX = (frame.width * (1 - 2 * pad)) / max(frame.width, 1)
         let inner = CGRect(
-            x: frame.width * pad, y: frame.height * pad,
-            width: frame.width * scale, height: frame.height * scale
+            x: frame.minX + frame.width * pad,
+            y: frame.minY + frame.height * pad,
+            width: frame.width * scaleX,
+            height: frame.height * (1 - 2 * pad)
         )
-        let radius = CGFloat(min(max(style.cornerRadius, 0), 0.1)) * min(inner.width, inner.height)
+        let radius = style.enabled
+            ? CGFloat(min(max(style.cornerRadius, 0), 0.1)) * min(inner.width, inner.height)
+            : 0
 
-        let video = image
-            .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
+        var video = image
+            .transformed(by: CGAffineTransform(translationX: -frame.minX, y: -frame.minY))
+            .transformed(by: CGAffineTransform(scaleX: scaleX, y: 1 - 2 * pad), highQualityDownsample: true)
             .transformed(by: CGAffineTransform(translationX: inner.minX, y: inner.minY))
-        let rounded = roundedRect(inner, radius: radius, color: .white).map { mask in
+        video = applyTilt3DIfNeeded(to: video, in: inner, style: style, zoomProgress: zoomProgress, focusX: focusX)
+
+        let rounded = radius > 0.5 ? (roundedRect(inner, radius: radius, color: .white).map { mask in
             video.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: CIImage.empty(),
                 kCIInputMaskImageKey: mask,
             ])
-        } ?? video
+        } ?? video) : video
 
         var canvas: CIImage
         if let customImage, customImage.extent.width > 0, customImage.extent.height > 0 {
-            canvas = aspectFillBackdrop(customImage, into: frame, blur: style.customImageBlur)
+            canvas = aspectFillBackdrop(customImage, into: canvasFrame, blur: style.customImageBlur)
         } else {
-            canvas = backdrop(for: style.preset, frame: frame)
+            canvas = backdrop(for: style.preset, frame: canvasFrame)
         }
 
-        if style.shadow, let shadow = roundedRect(
-            inner.offsetBy(dx: 0, dy: -frame.height * 0.012), radius: radius,
+        if style.enabled && style.shadow, let shadow = roundedRect(
+            inner.offsetBy(dx: 0, dy: -canvasFrame.height * 0.012), radius: radius,
             color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.45)
         ) {
             canvas = shadow
-                .applyingGaussianBlur(sigma: Double(frame.height) * 0.018)
-                .cropped(to: frame)
+                .applyingGaussianBlur(sigma: Double(canvasFrame.height) * 0.018)
+                .cropped(to: canvasFrame)
                 .composited(over: canvas)
         }
-        return rounded.composited(over: canvas).cropped(to: frame)
+        return rounded.composited(over: canvas).cropped(to: canvasFrame)
+    }
+
+    private static func applyTilt3DIfNeeded(
+        to image: CIImage,
+        in rect: CGRect,
+        style: BackdropStyle,
+        zoomProgress: CGFloat,
+        focusX: Double
+    ) -> CIImage {
+        let strength = CGFloat(min(max(style.tilt3D, 0), 1)) * max(zoomProgress, 0.25)
+        guard style.tilt3D > 0.01, strength > 0.01, rect.width > 10, rect.height > 10 else {
+            return image
+        }
+        let dir: CGFloat = focusX < 0.5 ? 1 : -1
+        let insetY = rect.height * 0.045 * strength
+        let insetX = rect.width * 0.02 * strength
+        let tl = dir > 0
+            ? CGPoint(x: rect.minX, y: rect.maxY)
+            : CGPoint(x: rect.minX + insetX, y: rect.maxY - insetY)
+        let tr = dir > 0
+            ? CGPoint(x: rect.maxX - insetX, y: rect.maxY - insetY)
+            : CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = dir > 0
+            ? CGPoint(x: rect.minX, y: rect.minY)
+            : CGPoint(x: rect.minX + insetX, y: rect.minY + insetY)
+        let br = dir > 0
+            ? CGPoint(x: rect.maxX - insetX, y: rect.minY + insetY)
+            : CGPoint(x: rect.maxX, y: rect.minY)
+        return image.applyingFilter("CIPerspectiveTransform", parameters: [
+            "inputTopLeft": CIVector(cgPoint: tl),
+            "inputTopRight": CIVector(cgPoint: tr),
+            "inputBottomLeft": CIVector(cgPoint: bl),
+            "inputBottomRight": CIVector(cgPoint: br),
+        ])
+    }
+
+    private static func drawCameraLayer(
+        _ cam: CIImage,
+        onto canvas: CIImage,
+        style: CameraLayerStyle,
+        canvasFrame: CGRect
+    ) -> CIImage {
+        guard style.layout != .hidden, cam.extent.width > 0, cam.extent.height > 0 else { return canvas }
+
+        switch style.layout {
+        case .hidden:
+            return canvas
+        case .splitRight:
+            let rightX = (canvasFrame.width * 0.68).rounded()
+            let splitRect = CGRect(
+                x: rightX,
+                y: canvasFrame.height * 0.04,
+                width: canvasFrame.width - rightX - canvasFrame.width * 0.02,
+                height: canvasFrame.height * 0.92
+            )
+            let radius = min(splitRect.width, splitRect.height) * 0.06
+            let filled = fitFill(cam, into: splitRect)
+            let masked = roundedRect(splitRect, radius: radius, color: .white).map { mask in
+                filled.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: CIImage.empty(),
+                    kCIInputMaskImageKey: mask,
+                ])
+            } ?? filled
+            return masked.composited(over: canvas)
+
+        case .cornerBubble:
+            let diam = max(48, min(canvasFrame.width, canvasFrame.height) * CGFloat(min(max(style.sizeFraction, 0.12), 0.40)))
+            let cx = CGFloat(min(max(style.normalizedX, 0.1), 0.9)) * canvasFrame.width
+            // normalizedY is top-left; Core Image is bottom-left.
+            let cy = (1 - CGFloat(min(max(style.normalizedY, 0.1), 0.9))) * canvasFrame.height
+            let bubbleRect = CGRect(x: cx - diam / 2, y: cy - diam / 2, width: diam, height: diam)
+            let radius = diam * 0.5 * CGFloat(min(max(style.roundness, 0.15), 1.0))
+
+            var result = canvas
+            if let shadow = roundedRect(
+                bubbleRect.offsetBy(dx: 0, dy: -diam * 0.05),
+                radius: radius,
+                color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.45)
+            ) {
+                result = shadow.applyingGaussianBlur(sigma: Double(diam) * 0.08).cropped(to: canvasFrame).composited(over: result)
+            }
+            if let border = roundedRect(bubbleRect.insetBy(dx: -3, dy: -3), radius: radius + 3, color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.85)) {
+                result = border.composited(over: result)
+            }
+            let filled = fitFill(cam, into: bubbleRect)
+            let masked = roundedRect(bubbleRect, radius: radius, color: .white).map { mask in
+                filled.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: CIImage.empty(),
+                    kCIInputMaskImageKey: mask,
+                ])
+            } ?? filled
+            return masked.composited(over: result)
+        }
+    }
+
+    private static func drawKeystrokes(on image: CIImage, at time: Double, plan: RenderPlan, size: CGSize) -> CIImage {
+        let active = plan.keystrokes.filter { $0.isActive(at: time) }.suffix(2)
+        guard !active.isEmpty else { return image }
+        let label = active.map(\.label).joined(separator: "   ")
+        guard let pill = KeystrokeHUDRenderer.image(text: label, frameSize: size) else { return image }
+        let pillSize = pill.extent.size
+        let baseY = plan.captions.contains(where: { time >= $0.start && time < $0.end })
+            ? size.height * 0.16
+            : size.height * 0.06
+        let origin = CGPoint(x: (size.width - pillSize.width) / 2, y: baseY)
+        let placed = pill
+            .transformed(by: CGAffineTransform(translationX: -pill.extent.minX, y: -pill.extent.minY))
+            .transformed(by: CGAffineTransform(translationX: origin.x.rounded(), y: origin.y.rounded()))
+        return placed.composited(over: image)
     }
 
     private static func aspectFillBackdrop(_ source: CIImage, into frame: CGRect, blur: Double) -> CIImage {
@@ -445,5 +701,52 @@ public enum AnnotationRenderer {
         let baseline = pill.minY + padY + descent
         ctx.textPosition = CGPoint(x: pill.minX + padX, y: baseline)
         CTLineDraw(line, ctx)
+    }
+}
+
+/// Renders compact keycap pills (e.g. `⌘C`) using CoreGraphics + CoreText.
+public enum KeystrokeHUDRenderer {
+    public static func image(text: String, frameSize: CGSize) -> CIImage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, frameSize.height > 0 else { return nil }
+
+        let fontSize = max(14, frameSize.height * 0.028)
+        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: trimmed, attributes: attributes))
+        var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+        let textW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+
+        let padX = fontSize * 0.72
+        let padY = fontSize * 0.36
+        let width = Int((textW + padX * 2).rounded(.up))
+        let height = Int((ascent + descent + padY * 2).rounded(.up))
+        guard width > 0, height > 0,
+              let ctx = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+
+        let box = CGRect(x: 0.5, y: 0.5, width: CGFloat(width) - 1, height: CGFloat(height) - 1)
+        let corner = fontSize * 0.42
+        let path = CGPath(roundedRect: box, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        ctx.setFillColor(CGColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 0.84))
+        ctx.addPath(path)
+        ctx.fillPath()
+
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.25))
+        ctx.setLineWidth(1.5)
+        ctx.addPath(path)
+        ctx.strokePath()
+
+        ctx.textPosition = CGPoint(x: padX, y: padY + descent)
+        CTLineDraw(line, ctx)
+        return ctx.makeImage().map { CIImage(cgImage: $0) }
     }
 }

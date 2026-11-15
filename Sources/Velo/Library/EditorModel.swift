@@ -18,6 +18,8 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var videoSize: CGSize = .zero
     @Published private(set) var log: InteractionLog?
+    @Published private(set) var hasSeparateCameraTrack = false
+    @Published private(set) var isScanningSecrets = false
 
     @Published var settings = EditSettings() {
         didSet {
@@ -54,6 +56,8 @@ final class EditorModel: ObservableObject {
     private var previewTask: Task<Void, Never>?
     private var cachedTrack: (smoothing: Double, track: CursorTrack)?
     private var cachedCustomBackdrop: (path: String, image: CIImage)?
+    private var activeTimelinePlan = EditTimelinePlan(segments: [])
+    private var activeCompositionKey = ""
 
     init(recording: Recording) {
         self.recording = recording
@@ -88,8 +92,12 @@ final class EditorModel: ObservableObject {
         var log = try? InteractionLog.read(from: recording.sidecarURL)
         log?.duration = duration // plan against the real file length
         self.log = log
+        hasSeparateCameraTrack = FileManager.default.fileExists(
+            atPath: RecordingLibrary.cameraURL(for: recording.url).path
+        )
 
         settings = (try? EditSettings.read(from: EditSettings.sidecarURL(for: recording.url))) ?? EditSettings(log: log)
+        activeTimelinePlan = KeptSegmentPlanner.plan(sourceDuration: duration, settings: settings)
         isLoaded = true
         schedulePreview(immediately: true)
     }
@@ -214,6 +222,110 @@ final class EditorModel: ObservableObject {
         if selectedAnnotation == id { selectedAnnotation = nil }
     }
 
+    // MARK: - Cuts, Speed & Silences
+
+    var timelinePlan: EditTimelinePlan {
+        KeptSegmentPlanner.plan(sourceDuration: duration, settings: settings)
+    }
+
+    var editedDuration: Double {
+        timelinePlan.totalEditedDuration
+    }
+
+    func addCut(start: Double, end: Double) {
+        let clampedStart = max(0, min(start, duration))
+        let clampedEnd = max(clampedStart, min(end, duration))
+        guard clampedEnd - clampedStart >= 0.08 else { return }
+        settings.cutRanges.append(CutRange(start: clampedStart, end: clampedEnd))
+    }
+
+    func removeCut(_ id: UUID) {
+        settings.cutRanges.removeAll { $0.id == id }
+    }
+
+    func clearCuts() {
+        settings.cutRanges.removeAll()
+    }
+
+    func addSpeedSegment(start: Double, end: Double, rate: Double = 2.0) {
+        let s = max(0, min(start, duration))
+        let e = max(s, min(end, duration))
+        guard e - s >= 0.25 else { return }
+        settings.speedSegments.append(SpeedSegment(start: s, end: e, rate: rate))
+    }
+
+    func removeSpeedSegment(_ id: UUID) {
+        settings.speedSegments.removeAll { $0.id == id }
+    }
+
+    func autoDetectSpeedups(transcript: Transcript?) {
+        let suggestions = SpeedPlanner.suggestIdleSpeedups(
+            duration: duration,
+            events: log?.events ?? [],
+            transcript: transcript
+        )
+        settings.speedSegments = suggestions
+    }
+
+    func autoDetectSilences(transcript: Transcript?) async -> Int {
+        let cuts: [CutRange]
+        if let transcript, !transcript.words.isEmpty {
+            cuts = AudioSilenceDetector.detectSilences(in: transcript)
+        } else {
+            cuts = (try? await AudioSilenceDetector.detectWaveformSilences(in: recording.url)) ?? []
+        }
+        guard !cuts.isEmpty else { return 0 }
+        settings.cutRanges = cuts
+        return cuts.count
+    }
+
+    // MARK: - Chapters & Auto-Blur PII
+
+    var effectiveChapters: [ChapterMarker] {
+        (settings.chapters ?? log?.chapters ?? []).sorted { $0.time < $1.time }
+    }
+
+    func addChapter(at time: Double? = nil, title: String? = nil) {
+        let t = max(0, min(time ?? currentTime, duration))
+        var list = effectiveChapters
+        let label = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Chapter \(list.count + 1)"
+        list.append(ChapterMarker(time: t, title: label))
+        settings.chapters = list.sorted { $0.time < $1.time }
+    }
+
+    func updateChapter(_ id: UUID, title: String) {
+        var list = effectiveChapters
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        list[idx].title = title
+        settings.chapters = list
+    }
+
+    func removeChapter(_ id: UUID) {
+        var list = effectiveChapters
+        list.removeAll { $0.id == id }
+        settings.chapters = list
+    }
+
+    func generateAutoChapters(transcript: Transcript?) -> Int {
+        let generated = RecordingTitleGenerator.buildChapters(log: log, transcript: transcript)
+        settings.chapters = generated
+        return generated.count
+    }
+
+    func scanAndBlurSecrets() async -> Int {
+        guard !isScanningSecrets, !recording.isAudioOnly else { return 0 }
+        isScanningSecrets = true
+        defer { isScanningSecrets = false }
+
+        guard let result = try? await PIIScanService.scanForSecrets(in: recording.url),
+              !result.overlays.isEmpty else {
+            return 0
+        }
+        settings.annotations.append(contentsOf: result.overlays)
+        return result.overlays.count
+    }
+
     // MARK: - Render plan
 
     var hasCursorPath: Bool { !(log?.cursor.isEmpty ?? true) }
@@ -228,30 +340,72 @@ final class EditorModel: ObservableObject {
     }
 
     /// - Parameter forPreview: omits zoom while a segment is being aimed.
-    func makePlan(forPreview: Bool = false) -> RenderPlan {
+    func makePlan(forPreview: Bool = false, using timelineOverride: EditTimelinePlan? = nil) -> RenderPlan {
+        let map = timelineOverride ?? (forPreview ? activeTimelinePlan : timelinePlan)
+        let remappedLog = log.map { map.remap(log: $0) }
+        let editedLen = max(0, map.totalEditedDuration)
+
         var plan = RenderPlan()
-        plan.captureWidthPoints = log?.captureWidth ?? 0
+        plan.captureWidthPoints = remappedLog?.captureWidth ?? 0
+        plan.aspectRatio = settings.aspectRatio
+        if settings.aspectRatio != .original && videoSize.width > 0 && videoSize.height > 0 {
+            plan.outputSize = settings.aspectRatio.outputSize(for: videoSize)
+        }
+        plan.cameraLayer = settings.cameraLayer
+        plan.hasSeparateCameraTrack = hasSeparateCameraTrack && settings.cameraLayer.layout != .hidden
 
         let aiming = forPreview && selectedZoom != nil
-        if settings.zoomEnabled, !aiming, !zoomSegments.isEmpty {
-            plan.zoom = ZoomTimeline(settings: settings.zoom, segments: zoomSegments)
+        let plannedZooms: [ZoomSegment]
+        if let custom = settings.zoomSegments {
+            plannedZooms = map.remap(zoomSegments: custom)
+        } else if let remappedLog {
+            plannedZooms = ZoomPlanner.plan(events: remappedLog.events, duration: editedLen, settings: settings.zoom)
+        } else {
+            plannedZooms = []
         }
+        if settings.zoomEnabled, !aiming, !plannedZooms.isEmpty {
+            plan.zoom = ZoomTimeline(settings: settings.zoom, segments: plannedZooms)
+        }
+
         plan.background = settings.background
         if settings.background.enabled, let path = settings.background.customImagePath {
             plan.customBackdropImage = loadCustomBackdrop(path: path)
         }
-        if settings.cursor.renderCursor, let track = cursorTrack, let image = CursorImageProvider.arrow {
-            plan.cursorTrack = track
+        if settings.cursor.renderCursor, let samples = remappedLog?.cursor, !samples.isEmpty,
+           let image = CursorImageProvider.arrow {
+            let smoothing = settings.cursor.smoothing
+            if let cachedTrack, cachedTrack.smoothing == smoothing, map.isIdentity(forSourceDuration: duration) {
+                plan.cursorTrack = cachedTrack.track
+            } else {
+                plan.cursorTrack = CursorTrack(samples: samples, smoothing: smoothing)
+            }
             plan.cursorImage = image
             plan.cursorScale = settings.cursor.size
         }
-        if settings.cursor.highlightClicks, let log {
-            plan.clicks = log.events
+        plan.cursorMotionBlur = settings.cursor.motionBlur
+        if settings.cursor.highlightClicks, let remappedLog {
+            plan.clicks = remappedLog.events
+        }
+        if settings.cursor.showKeystrokes, let remappedLog {
+            plan.keystrokes = remappedLog.keystrokes
         }
         if settings.captions.burnIn {
-            plan.captions = captionOverlays
+            // Re-time captions onto the edited timeline when cuts/speed are active.
+            if !map.isIdentity(forSourceDuration: duration),
+               let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: recording.url)) {
+                let rawCues = CaptionBuilder().cues(for: transcript)
+                let remappedCues = map.remap(captions: rawCues)
+                let targetSize = plan.outputSize ?? videoSize
+                let style = settings.captions
+                plan.captions = remappedCues.compactMap { cue in
+                    CaptionRenderer.image(lines: cue.lines, frameSize: targetSize, style: style)
+                        .map { CaptionOverlay(start: cue.start, end: cue.end, image: $0) }
+                }
+            } else {
+                plan.captions = captionOverlays
+            }
         }
-        plan.annotations = settings.annotations
+        plan.annotations = map.remap(annotations: settings.annotations)
         return plan
     }
 
@@ -266,10 +420,21 @@ final class EditorModel: ObservableObject {
 
     /// Whether exporting would produce something different from the original.
     var hasEdits: Bool {
-        recording.isAudioOnly ? !trim.isFullRange : (!makePlan().isIdentity || !trim.isFullRange)
+        let timelineChanged = !(timelinePlan.isIdentity(forSourceDuration: duration))
+        let audioChanged = settings.audio.isActive
+        let cameraChanged = hasSeparateCameraTrack && settings.cameraLayer.layout != .hidden
+        return recording.isAudioOnly
+            ? (timelineChanged || audioChanged)
+            : (!makePlan().isIdentity || timelineChanged || audioChanged || cameraChanged)
     }
 
     // MARK: - Preview & persistence
+
+    private var compositionSignature: String {
+        let cuts = settings.cutRanges.map { "\($0.start):\($0.end)" }.joined(separator: ",")
+        let speeds = settings.speedSegments.map { "\($0.start):\($0.end):\($0.rate)" }.joined(separator: ",")
+        return "\(settings.trimStart ?? -1)|\(settings.trimEnd ?? -1)|\(cuts)|\(speeds)|\(settings.globalSpeed)|\(settings.cameraLayer.layout.rawValue)|\(settings.audio.autoDuckSystemAudio)"
+    }
 
     private func schedulePreview(immediately: Bool = false) {
         previewTask?.cancel()
@@ -277,16 +442,52 @@ final class EditorModel: ObservableObject {
             if !immediately {
                 try? await Task.sleep(for: .milliseconds(120))
             }
-            guard !Task.isCancelled, let item = player.currentItem else { return }
-            let plan = makePlan(forPreview: true)
-            if plan.isIdentity {
+            guard !Task.isCancelled else { return }
+
+            let sig = compositionSignature
+            if sig != activeCompositionKey || player.currentItem == nil {
+                guard let prepared = try? await RenderPipeline.prepareComposition(for: recording.url, settings: settings),
+                      !Task.isCancelled else { return }
+                let wasPlaying = player.rate != 0
+                let targetSourceTime = currentTime
+                activeTimelinePlan = prepared.timelinePlan
+                activeCompositionKey = sig
+
+                let item = AVPlayerItem(asset: prepared.asset)
+                item.audioMix = prepared.audioMix
+                let plan = makePlan(forPreview: true, using: prepared.timelinePlan)
+                if !plan.isIdentity || prepared.cameraTrackID != nil {
+                    item.videoComposition = try? await RenderPipeline.videoComposition(
+                        for: prepared.asset,
+                        plan: plan,
+                        mainTrackID: prepared.mainTrackID,
+                        cameraTrackID: prepared.cameraTrackID
+                    )
+                }
+                player.replaceCurrentItem(with: item)
+                let editedSeek = prepared.timelinePlan.boundaryEditedTime(forSource: targetSourceTime)
+                await player.seek(to: CMTime(seconds: editedSeek, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                if wasPlaying { player.play() }
+                return
+            }
+
+            guard let item = player.currentItem else { return }
+            let plan = makePlan(forPreview: true, using: activeTimelinePlan)
+            let camActive = hasSeparateCameraTrack && settings.cameraLayer.layout != .hidden
+            if plan.isIdentity && !camActive {
                 item.videoComposition = nil
             } else {
-                guard let composition = try? await RenderPipeline.videoComposition(for: item.asset, plan: plan),
-                      !Task.isCancelled else { return }
+                let preparedTracks = (try? await item.asset.loadTracks(withMediaType: .video)) ?? []
+                let mainID = preparedTracks.first?.trackID
+                let camID = camActive && preparedTracks.count > 1 ? preparedTracks[1].trackID : nil
+                guard let composition = try? await RenderPipeline.videoComposition(
+                    for: item.asset,
+                    plan: plan,
+                    mainTrackID: mainID,
+                    cameraTrackID: camID
+                ), !Task.isCancelled else { return }
                 item.videoComposition = composition
             }
-            // A paused player keeps showing the stale frame until it's asked again.
             if !isPlaying { seek(to: currentTime) }
         }
     }
@@ -311,17 +512,29 @@ final class EditorModel: ObservableObject {
         let playing = player.rate != 0
         if playing != isPlaying { isPlaying = playing }
         guard seconds.isFinite else { return }
-        currentTime = seconds
-        let range = trim
-        if !range.isFullRange, playing, seconds >= range.end {
-            player.pause()
-            seek(to: range.start)
+
+        if activeTimelinePlan.isEmpty {
+            currentTime = seconds
+            let range = trim
+            if !range.isFullRange, playing, seconds >= range.end {
+                player.pause()
+                seek(to: range.start)
+            }
+        } else {
+            currentTime = activeTimelinePlan.sourceTime(forEdited: seconds)
+            if playing, seconds >= activeTimelinePlan.totalEditedDuration - 0.03 {
+                player.pause()
+                seek(to: trim.start)
+            }
         }
     }
 
     func seek(to seconds: Double) {
         currentTime = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        let seekSeconds = activeTimelinePlan.isEmpty
+            ? seconds
+            : activeTimelinePlan.boundaryEditedTime(forSource: seconds)
+        player.seek(to: CMTime(seconds: seekSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func togglePlayback() {

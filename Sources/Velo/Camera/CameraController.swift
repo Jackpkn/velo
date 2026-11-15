@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CoreMedia
 import VeloCore
 import Vision
@@ -30,10 +31,14 @@ final class CameraController: @unchecked Sendable {
     private var sink: SampleSink?
     private var previewSink: FaceTrackingSink?
     private var autoFrameEnabled = true
+    private var backgroundBlurEnabled = false
 
     /// Called on `visionQueue` (~6 Hz) when face tracking is active, or `nil` when no face is in frame.
     var onFaceObservation: (@Sendable (FaceFramingObservation?) -> Void)?
+    /// Called on `visionQueue` when virtual background blur is active for the preview bubble.
+    var onBlurredPreviewFrame: (@Sendable (CGImage?) -> Void)?
     private let faceDetector = ThrottledFaceDetector()
+    private let segmenter = PersonBlurProcessor()
 
     /// The largest bubble is 320pt = 640px on Retina. Anything bigger is wasted work.
     private static let previewShortSide: Int32 = 720
@@ -69,13 +74,31 @@ final class CameraController: @unchecked Sendable {
             if let device = currentInput?.device {
                 applyAutoFraming(to: device)
             }
-            if enabled {
+            if enabled || backgroundBlurEnabled {
                 if sink == nil && session.isRunning {
                     ensurePreviewFaceOutputAttached()
                 }
             } else {
                 detachPreviewFaceOutput()
+            }
+            if !enabled {
                 onFaceObservation?(nil)
+            }
+        }
+    }
+
+    func setBackgroundBlur(_ enabled: Bool) {
+        queue.async { [self] in
+            backgroundBlurEnabled = enabled
+            if enabled || autoFrameEnabled {
+                if sink == nil && session.isRunning {
+                    ensurePreviewFaceOutputAttached()
+                }
+            } else {
+                detachPreviewFaceOutput()
+            }
+            if !enabled {
+                onBlurredPreviewFrame?(nil)
             }
         }
     }
@@ -262,7 +285,7 @@ final class CameraController: @unchecked Sendable {
     }
 
     private func ensurePreviewFaceOutputAttached() {
-        guard autoFrameEnabled, sink == nil, previewVideoOutput == nil else { return }
+        guard autoFrameEnabled || backgroundBlurEnabled, sink == nil, previewVideoOutput == nil else { return }
         let output = AVCaptureVideoDataOutput()
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
         output.alwaysDiscardsLateVideoFrames = true
@@ -289,9 +312,14 @@ final class CameraController: @unchecked Sendable {
     }
 
     private func processFrameForAutoFraming(_ sampleBuffer: CMSampleBuffer) {
-        guard autoFrameEnabled else { return }
-        faceDetector.processIfDue(sampleBuffer, on: visionQueue) { [weak self] observation in
-            self?.onFaceObservation?(observation)
+        if autoFrameEnabled {
+            faceDetector.processIfDue(sampleBuffer, on: visionQueue) { [weak self] observation in
+                self?.onFaceObservation?(observation)
+            }
+        }
+        if backgroundBlurEnabled,
+           let cgImage = segmenter.blurBackground(in: sampleBuffer) {
+            onBlurredPreviewFrame?(cgImage)
         }
     }
 }
@@ -381,5 +409,56 @@ private final class ThrottledFaceDetector: @unchecked Sendable {
             let targetCenter = CGPoint(x: box.midX, y: box.minY + box.height * 0.56)
             completion(FaceFramingObservation(center: targetCenter, faceWidth: box.width, aspectRatio: width / height))
         }
+    }
+}
+
+/// Generates background-blurred camera frames via `VNGeneratePersonSegmentationRequest`.
+private final class PersonBlurProcessor: @unchecked Sendable {
+    private let ciContext = CIContext(options: [.cacheIntermediates: true])
+    private let lock = NSLock()
+    private var lastProcessed: CFAbsoluteTime = 0
+    private let request: VNGeneratePersonSegmentationRequest = {
+        let req = VNGeneratePersonSegmentationRequest()
+        req.qualityLevel = .balanced
+        req.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return req
+    }()
+
+    func blurBackground(in sampleBuffer: CMSampleBuffer) -> CGImage? {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        guard now - lastProcessed >= 0.04 else { // ~24 fps cap
+            lock.unlock()
+            return nil
+        }
+        lastProcessed = now
+        lock.unlock()
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        guard (try? handler.perform([request])) != nil,
+              let maskBuffer = request.results?.first?.pixelBuffer else {
+            return nil
+        }
+
+        let input = CIImage(cvPixelBuffer: pixelBuffer)
+        let ext = input.extent
+        guard ext.width > 0, ext.height > 0 else { return nil }
+
+        let rawMask = CIImage(cvPixelBuffer: maskBuffer)
+        let sx = ext.width / max(rawMask.extent.width, 1)
+        let sy = ext.height / max(rawMask.extent.height, 1)
+        let mask = rawMask.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+
+        let blurredBg = input
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 16)
+            .cropped(to: ext)
+
+        let blended = input.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: blurredBg,
+            kCIInputMaskImageKey: mask,
+        ])
+        return ciContext.createCGImage(blended, from: ext)
     }
 }

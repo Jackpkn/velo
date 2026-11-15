@@ -50,6 +50,8 @@ final class RecordingCoordinator: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var elapsed: Double = 0
     @Published private(set) var canDrawOnScreen = false
+    @Published private(set) var liveChapterCount = 0
+    @Published private(set) var liveCutCount = 0
 
     /// Called after a recording has been saved.
     var onRecordingSaved: ((Recording) -> Void)?
@@ -62,8 +64,10 @@ final class RecordingCoordinator: ObservableObject {
     private let bubble: CameraBubbleController
     private let drawing = LiveDrawingController()
     private let recordingFrame = RecordingFrameController()
+    private let keystrokeHUD = KeystrokeHUDController()
+    private let teleprompter = TeleprompterController()
     private let controlBar = OverlayController<ControlBarView>(
-        size: CGSize(width: 256, height: 46),
+        size: CGSize(width: 310, height: 46),
         level: .statusBar
     )
     private let drawingToolbar = OverlayController<DrawingToolbarView>(
@@ -86,8 +90,10 @@ final class RecordingCoordinator: ObservableObject {
         }
         var source: Source
         var writer: CaptureWriter
+        var cameraWriter: CaptureWriter?
         var target: CaptureTarget
         var captureURL: URL
+        var cameraCaptureURL: URL?
         var showsCursor: Bool
         /// Clock the samples are stamped with; pauses and stop must use it too.
         var clock: CMClock
@@ -97,7 +103,11 @@ final class RecordingCoordinator: ObservableObject {
     /// Stops whichever device is feeding the session's writer.
     private func stopSource(of session: ActiveSession) async {
         switch session.source {
-        case .screen(let recorder): await recorder.stop()
+        case .screen(let recorder):
+            await recorder.stop()
+            if session.cameraWriter != nil {
+                await camera.stopRecording()
+            }
         case .camera: await camera.stopRecording()
         }
     }
@@ -114,10 +124,23 @@ final class RecordingCoordinator: ObservableObject {
             self?.store.options.autoFrameCamera.toggle()
             self?.refreshCamera()
         }
+        bubble.onToggleBackgroundBlur = { [weak self] in
+            self?.store.options.cameraBackgroundBlur.toggle()
+            self?.refreshCamera()
+        }
         camera.onFaceObservation = { [weak self] observation in
             Task { @MainActor in
                 self?.bubble.updateFaceFraming(observation)
             }
+        }
+        camera.onBlurredPreviewFrame = { [weak self] cgImage in
+            Task { @MainActor in
+                self?.bubble.updateBlurredFrame(cgImage)
+            }
+        }
+        interactions.onKeystroke = { [weak self] label, _ in
+            guard let self, self.store.options.showKeystrokes else { return }
+            self.keystrokeHUD.flash(label, on: self.preferredScreen())
         }
         drawing.model.onExitDrawing = { [weak self] in
             guard let self, self.drawing.model.isDrawingMode else { return }
@@ -144,8 +167,11 @@ final class RecordingCoordinator: ObservableObject {
     func refreshCamera() {
         let mode = store.options.mode
         let autoFrame = store.options.autoFrameCamera
+        let blurBg = store.options.cameraBackgroundBlur
         camera.setAutoFrame(autoFrame)
+        camera.setBackgroundBlur(blurBg)
         bubble.setAutoFrameEnabled(autoFrame)
+        bubble.setBackgroundBlurEnabled(blurBg)
         // Camera mode always previews; screen modes only with the bubble enabled; audio never.
         let usesCamera = mode == .camera || (mode.capturesScreen && store.options.cameraEnabled)
         let wanted = usesCamera && (isPreviewingCamera || phase != .idle)
@@ -184,10 +210,14 @@ final class RecordingCoordinator: ObservableObject {
         guard let session else { return }
         switch phase {
         case .recording:
-            session.writer.pause(at: session.now)
+            let t = session.now
+            session.writer.pause(at: t)
+            session.cameraWriter?.pause(at: t)
             phase = .paused
         case .paused:
-            session.writer.resume(at: session.now)
+            let t = session.now
+            session.writer.resume(at: t)
+            session.cameraWriter?.resume(at: t)
             phase = .recording
         default:
             break
@@ -224,15 +254,35 @@ final class RecordingCoordinator: ObservableObject {
             Task {
                 await stopSource(of: session)
                 session.writer.cancel()
+                session.cameraWriter?.cancel()
+                if let camURL = session.cameraCaptureURL {
+                    try? FileManager.default.removeItem(at: camURL)
+                }
             }
         }
         controlBar.hide()
         drawingToolbar.hide()
         drawing.hide()
         recordingFrame.hide()
+        keystrokeHUD.hide()
+        teleprompter.hide()
         canDrawOnScreen = false
+        liveChapterCount = 0
+        liveCutCount = 0
         phase = .idle
         refreshCamera()
+    }
+
+    func markChapter() {
+        guard phase.isCapturing else { return }
+        interactions.markChapter()
+        liveChapterCount = interactions.chapters.count
+    }
+
+    func markCutLast10Seconds() {
+        guard phase.isCapturing else { return }
+        interactions.markCutLastSeconds(10)
+        liveCutCount = interactions.cutMarkers.count
     }
 
     func toggleDrawing() {
@@ -277,12 +327,17 @@ final class RecordingCoordinator: ObservableObject {
             try await runCountdown(seconds: options.countdownSeconds, on: screen)
 
             phase = .starting
+            liveChapterCount = 0
+            liveCutCount = 0
             canDrawOnScreen = target.supportsOverlayWindows
             if target.recordsScreen {
                 recordingFrame.show(for: target)
             }
             if target.supportsOverlayWindows {
                 drawing.show(on: screen)
+            }
+            if options.teleprompterEnabled && !options.teleprompterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                teleprompter.show(text: options.teleprompterText, wpm: options.teleprompterWPM, on: screen)
             }
             controlBar.panel.isMovableByWindowBackground = true
             controlBar.show(
@@ -292,6 +347,8 @@ final class RecordingCoordinator: ObservableObject {
             )
             try await beginCapture(target: target, options: options)
 
+            interactions.captureUIElements = options.captureUIElements
+            interactions.recordKeystrokes = target.recordsScreen || options.showKeystrokes
             if target.recordsScreen { interactions.start() }
             phase = .recording
             startTimer()
@@ -409,7 +466,11 @@ final class RecordingCoordinator: ObservableObject {
 
     private func beginScreenCapture(target: CaptureTarget, options: RecordingOptions) async throws {
         var keep: Set<CGWindowID> = []
-        if bubble.isVisible { keep.insert(bubble.windowID) }
+        // When recording the camera as a separate editable layer, keep the live bubble
+        // visible to the presenter while excluding it from the raw screen capture.
+        if bubble.isVisible && !(options.cameraEnabled && options.separateCameraTrack) {
+            keep.insert(bubble.windowID)
+        }
         if drawing.isVisible { keep.insert(drawing.windowID) }
         // Poll briefly so newly ordered overlay windows (such as LiveDrawingOverlay)
         // appear in SCShareableContent before SCContentFilter resolves exceptions.
@@ -427,6 +488,33 @@ final class RecordingCoordinator: ObservableObject {
             : .audioOnly(outputURL: captureURL, audioSources: audioSources)
         let writer = try CaptureWriter(configuration: configuration, queue: makeWriterQueue())
 
+        var camWriter: CaptureWriter?
+        var camCaptureURL: URL?
+        if resolved.capturesVideo, options.cameraEnabled, options.separateCameraTrack {
+            if let camDims = try? await camera.prepareForRecording(deviceID: options.cameraID) {
+                let rawCamURL = library.newCaptureURL()
+                let camConfig = CaptureWriter.Configuration(
+                    outputURL: rawCamURL,
+                    width: Int(camDims.width),
+                    height: Int(camDims.height),
+                    frameRate: 30,
+                    codec: options.codec,
+                    audioSources: []
+                )
+                if let cw = try? CaptureWriter(configuration: camConfig, queue: makeWriterQueue()) {
+                    do {
+                        try await camera.startRecording(to: cw, microphoneID: nil, includeMicrophone: false)
+                        camWriter = cw
+                        camCaptureURL = rawCamURL
+                    } catch {
+                        await camera.stopRecording()
+                        cw.cancel()
+                        try? FileManager.default.removeItem(at: rawCamURL)
+                    }
+                }
+            }
+        }
+
         let recorder = ScreenRecorder(writer: writer)
         recorder.onStreamError = { [weak self] error in
             Task { @MainActor in self?.handleStreamStopped(error) }
@@ -439,10 +527,16 @@ final class RecordingCoordinator: ObservableObject {
         } catch {
             await recorder.stop()
             writer.cancel()
+            if let camWriter {
+                await camera.stopRecording()
+                camWriter.cancel()
+            }
+            if let camCaptureURL { try? FileManager.default.removeItem(at: camCaptureURL) }
             throw error
         }
         session = ActiveSession(
-            source: .screen(recorder), writer: writer, target: target, captureURL: captureURL,
+            source: .screen(recorder), writer: writer, cameraWriter: camWriter,
+            target: target, captureURL: captureURL, cameraCaptureURL: camCaptureURL,
             showsCursor: options.showsCursor, clock: CMClockGetHostTimeClock()
         )
     }
@@ -501,28 +595,62 @@ final class RecordingCoordinator: ObservableObject {
         drawingToolbar.hide()
         drawing.hide()
         recordingFrame.hide()
+        keystrokeHUD.hide()
+        teleprompter.hide()
         canDrawOnScreen = false
+        liveChapterCount = 0
+        liveCutCount = 0
         self.session = nil
 
         do {
             let timeline = try await session.writer.finish(at: stopTime)
+            if let camWriter = session.cameraWriter {
+                _ = try? await camWriter.finish(at: stopTime)
+            }
             let isAudio: Bool
             if case .audio = session.target { isAudio = true } else { isAudio = false }
             let outputURL = library.newRecordingURL(pathExtension: isAudio ? "m4a" : "mp4")
             try await MediaProcessor.finalize(capture: session.captureURL, to: outputURL)
             try? FileManager.default.removeItem(at: session.captureURL)
 
+            if let camCaptureURL = session.cameraCaptureURL {
+                let camOutputURL = RecordingLibrary.cameraURL(for: outputURL)
+                try? await MediaProcessor.finalize(capture: camCaptureURL, to: camOutputURL)
+                try? FileManager.default.removeItem(at: camCaptureURL)
+            }
+
+            let recordingDuration = timeline.elapsed(at: stopTime).seconds
+            var savedLog: InteractionLog?
             if session.target.recordsScreen {
                 let log = InteractionMapper.makeLog(
                     from: interactions.clicks,
                     cursor: interactions.cursor,
                     contexts: interactions.contexts,
+                    keystrokes: interactions.keystrokes,
+                    chapters: interactions.chapters,
                     timeline: timeline,
                     captureRect: session.target.globalRect,
-                    duration: timeline.elapsed(at: stopTime).seconds,
+                    duration: recordingDuration,
                     systemCursorHidden: !session.showsCursor
                 )
                 try? log.write(to: RecordingLibrary.sidecarURL(for: outputURL))
+                savedLog = log
+            }
+
+            // Persist initial non-destructive edits if the user marked mistakes, chapters, or live keystrokes.
+            let mistakeCuts: [CutRange] = interactions.cutMarkers.compactMap { marker in
+                guard let endTime = timeline.outputTime(for: marker.end)?.seconds else { return nil }
+                let rawStart = timeline.outputTime(for: marker.start)?.seconds ?? max(0, endTime - 10)
+                let startTime = max(0, min(rawStart, endTime - 0.25))
+                return CutRange(start: startTime, end: min(recordingDuration, endTime))
+            }
+            if !mistakeCuts.isEmpty || !(savedLog?.chapters.isEmpty ?? true) || store.options.showKeystrokes {
+                var initialEdit = EditSettings(log: savedLog)
+                initialEdit.cutRanges = mistakeCuts
+                if store.options.showKeystrokes {
+                    initialEdit.cursor.showKeystrokes = true
+                }
+                try? initialEdit.write(to: EditSettings.sidecarURL(for: outputURL))
             }
 
             phase = .idle
@@ -531,6 +659,9 @@ final class RecordingCoordinator: ObservableObject {
             onRecordingSaved?(Recording(url: outputURL, createdAt: Date(), fileSize: Int64(size)))
         } catch {
             try? FileManager.default.removeItem(at: session.captureURL)
+            if let camCaptureURL = session.cameraCaptureURL {
+                try? FileManager.default.removeItem(at: camCaptureURL)
+            }
             phase = .idle
             refreshCamera()
             present(error)
@@ -549,6 +680,10 @@ final class RecordingCoordinator: ObservableObject {
             Task {
                 await stopSource(of: session)
                 session.writer.cancel()
+                session.cameraWriter?.cancel()
+                if let camCaptureURL = session.cameraCaptureURL {
+                    try? FileManager.default.removeItem(at: camCaptureURL)
+                }
             }
         }
         stopTimer()
@@ -557,6 +692,8 @@ final class RecordingCoordinator: ObservableObject {
         drawingToolbar.hide()
         drawing.hide()
         recordingFrame.hide()
+        keystrokeHUD.hide()
+        teleprompter.hide()
         canDrawOnScreen = false
         countdown.hide()
         phase = .idle
