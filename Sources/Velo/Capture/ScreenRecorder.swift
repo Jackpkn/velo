@@ -1,5 +1,6 @@
 import CoreMedia
 import ScreenCaptureKit
+import VeloCore
 
 /// Owns an `SCStream` and forwards complete frames and audio to a `CaptureWriter`.
 final class ScreenRecorder: NSObject {

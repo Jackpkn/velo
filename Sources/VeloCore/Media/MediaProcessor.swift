@@ -1,5 +1,4 @@
 import AVFoundation
-import VeloCore
 
 /// Offline media jobs that run after capture: finalizing raw captures and trimming.
 ///
@@ -8,13 +7,13 @@ import VeloCore
 ///    so the file sounds right in every player, not just QuickTime;
 ///  * video is passed through untouched when finalizing (fast, lossless) and
 ///    re-encoded with hardware when trimming (frame-accurate cuts).
-enum MediaProcessor {
-    enum ProcessingError: LocalizedError {
+public enum MediaProcessor {
+    public enum ProcessingError: LocalizedError {
         case noVideoTrack
         case cannotAdd
         case failed(Error?)
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
             case .noVideoTrack: "The recording has no video."
             case .cannotAdd: "The export could not be configured."
@@ -24,12 +23,12 @@ enum MediaProcessor {
     }
 
     /// Converts a raw capture (.mov with separate audio tracks) into the final shareable .mp4.
-    static func finalize(capture: URL, to output: URL) async throws {
+    public static func finalize(capture: URL, to output: URL) async throws {
         try await process(input: capture, output: output, timeRange: nil, reencodeVideo: false)
     }
 
     /// Writes a frame-accurate copy of `input` covering `start...end` seconds.
-    static func trim(_ input: URL, to output: URL, start: Double, end: Double) async throws {
+    public static func trim(_ input: URL, to output: URL, start: Double, end: Double) async throws {
         let range = CMTimeRange(
             start: CMTime(seconds: start, preferredTimescale: 600),
             end: CMTime(seconds: end, preferredTimescale: 600)
@@ -93,16 +92,8 @@ enum MediaProcessor {
         // Audio: mix every track down to one.
         var audioPair: (AVAssetReaderOutput, AVAssetWriterInput)?
         if !audioTracks.isEmpty {
-            let mixOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 2,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-                AVLinearPCMIsNonInterleaved: false,
-            ])
-            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: CaptureWriter.audioSettings)
+            let mixOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: AudioFormat.pcmSettings)
+            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioFormat.aacSettings)
             guard reader.canAdd(mixOutput), writer.canAdd(audioInput) else { throw ProcessingError.cannotAdd }
             reader.add(mixOutput)
             writer.add(audioInput)

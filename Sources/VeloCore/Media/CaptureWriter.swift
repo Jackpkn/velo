@@ -1,34 +1,44 @@
 import AVFoundation
 import CoreMedia
-import VeloCore
 
-/// Writes ScreenCaptureKit sample buffers to a movie file in real time.
+/// Writes capture sample buffers to a movie file in real time.
 ///
-/// Thread-safety: every method except `pause`/`resume`/`timelineSnapshot` must be
-/// called on `queue` (the same serial queue ScreenCaptureKit delivers samples on).
+/// Thread-safety: `appendVideo`/`appendAudio` must be called on `queue` (the same
+/// serial queue ScreenCaptureKit delivers samples on). The control methods
+/// (`pause`, `resume`, `timelineSnapshot`, `finish`, `cancel`) are safe from any thread.
+///
 /// System audio and microphone go to separate tracks; `MediaProcessor` mixes them
-/// down into one track once recording ends, which keeps the realtime path cheap.
-final class CaptureWriter {
-    enum AudioSource: CaseIterable {
+/// down into one track after recording, which keeps the realtime path cheap.
+public final class CaptureWriter: @unchecked Sendable {
+    public enum AudioSource: CaseIterable, Sendable {
         case system
         case microphone
     }
 
-    struct Configuration {
-        var outputURL: URL
-        var width: Int
-        var height: Int
-        var frameRate: Int
-        var codec: VideoCodec
-        var audioSources: Set<AudioSource>
+    public struct Configuration {
+        public var outputURL: URL
+        public var width: Int
+        public var height: Int
+        public var frameRate: Int
+        public var codec: VideoCodec
+        public var audioSources: Set<AudioSource>
+
+        public init(outputURL: URL, width: Int, height: Int, frameRate: Int, codec: VideoCodec, audioSources: Set<AudioSource>) {
+            self.outputURL = outputURL
+            self.width = width
+            self.height = height
+            self.frameRate = frameRate
+            self.codec = codec
+            self.audioSources = audioSources
+        }
     }
 
-    enum WriterError: LocalizedError {
+    public enum WriterError: LocalizedError {
         case cannotAddInput
         case noFramesCaptured
         case writerFailed(Error?)
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
             case .cannotAddInput: "The video writer could not be configured."
             case .noFramesCaptured: "No video frames were captured. Check Screen Recording permission."
@@ -37,8 +47,8 @@ final class CaptureWriter {
         }
     }
 
-    let queue: DispatchQueue
-    let configuration: Configuration
+    public let queue: DispatchQueue
+    public let configuration: Configuration
 
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
@@ -50,7 +60,7 @@ final class CaptureWriter {
     private var lastVideoSample: CMSampleBuffer?
     private var isFinishing = false
 
-    init(configuration: Configuration, queue: DispatchQueue) throws {
+    public init(configuration: Configuration, queue: DispatchQueue) throws {
         self.configuration = configuration
         self.queue = queue
 
@@ -88,7 +98,7 @@ final class CaptureWriter {
         writer.add(videoInput)
 
         for source in AudioSource.allCases where configuration.audioSources.contains(source) {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: Self.audioSettings)
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioFormat.aacSettings)
             input.expectsMediaDataInRealTime = true
             guard writer.canAdd(input) else { throw WriterError.cannotAddInput }
             writer.add(input)
@@ -98,21 +108,9 @@ final class CaptureWriter {
         guard writer.startWriting() else { throw WriterError.writerFailed(writer.error) }
     }
 
-    static let audioSettings: [String: Any] = {
-        var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-        return [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 48_000,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 160_000,
-            AVChannelLayoutKey: Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size),
-        ]
-    }()
-
     // MARK: - Sample intake (on `queue`)
 
-    func appendVideo(_ sample: CMSampleBuffer) {
+    public func appendVideo(_ sample: CMSampleBuffer) {
         guard !isFinishing, writer.status == .writing else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
 
@@ -125,7 +123,7 @@ final class CaptureWriter {
         }
     }
 
-    func appendAudio(_ sample: CMSampleBuffer, from source: AudioSource) {
+    public func appendAudio(_ sample: CMSampleBuffer, from source: AudioSource) {
         guard !isFinishing, writer.status == .writing, timeline.hasStarted,
               let input = audioInputs[source] else { return }
         append(sample, to: input, hostPTS: CMSampleBufferGetPresentationTimeStamp(sample))
@@ -151,42 +149,45 @@ final class CaptureWriter {
 
     // MARK: - Control (any thread)
 
-    func pause() {
-        let now = CMClockGetTime(CMClockGetHostTimeClock())
-        queue.async { self.timeline.pause(at: now) }
+    public static var hostTime: CMTime { CMClockGetTime(CMClockGetHostTimeClock()) }
+
+    public func pause(at time: CMTime = CaptureWriter.hostTime) {
+        queue.async { self.timeline.pause(at: time) }
     }
 
-    func resume() {
-        let now = CMClockGetTime(CMClockGetHostTimeClock())
-        queue.async { self.timeline.resume(at: now) }
+    public func resume(at time: CMTime = CaptureWriter.hostTime) {
+        queue.async { self.timeline.resume(at: time) }
     }
 
-    func timelineSnapshot() -> RecordingTimeline {
+    public func timelineSnapshot() -> RecordingTimeline {
         queue.sync { timeline }
     }
 
     // MARK: - Completion
 
-    /// Finalizes the file. Returns the timeline used, so callers can map
+    /// Finalizes the file and returns the timeline used, so callers can map
     /// interaction timestamps onto the same clock.
-    func finish() async throws -> RecordingTimeline {
+    ///
+    /// - Parameter stopTime: Host time the user pressed stop. ScreenCaptureKit only
+    ///   delivers frames when the screen changes, so the last frame is repeated at
+    ///   this time to make the video last as long as the recording did.
+    public func finish(at stopTime: CMTime = CaptureWriter.hostTime) async throws -> RecordingTimeline {
         let (timeline, hasVideo): (RecordingTimeline, Bool) = queue.sync {
             isFinishing = true
-            // Make sure the movie lasts until the moment the user hit stop, even if
-            // the screen was static and ScreenCaptureKit sent no new frames.
-            let now = CMClockGetTime(CMClockGetHostTimeClock())
-            if let lastVideoSample, let end = self.timeline.outputTime(for: now) ?? lastPTS[ObjectIdentifier(videoInput)] {
-                let lastPTSValue = lastPTS[ObjectIdentifier(videoInput)] ?? .zero
-                if end > lastPTSValue, videoInput.isReadyForMoreMediaData,
-                   let tail = lastVideoSample.retimed(to: end) {
-                    videoInput.append(tail)
+            let videoKey = ObjectIdentifier(videoInput)
+            if let lastVideoSample, let lastWritten = lastPTS[videoKey] {
+                let end = self.timeline.elapsed(at: stopTime)
+                if end > lastWritten, videoInput.isReadyForMoreMediaData,
+                   let tail = lastVideoSample.retimed(to: end), videoInput.append(tail) {
+                    lastPTS[videoKey] = end
                 }
             }
-            return (self.timeline, lastPTS[ObjectIdentifier(videoInput)] != nil)
+            return (self.timeline, lastPTS[videoKey] != nil)
         }
 
         guard hasVideo else {
             writer.cancelWriting()
+            try? FileManager.default.removeItem(at: configuration.outputURL)
             throw WriterError.noFramesCaptured
         }
 
@@ -198,11 +199,40 @@ final class CaptureWriter {
         return timeline
     }
 
-    func cancel() {
+    public func cancel() {
         queue.sync { isFinishing = true }
         writer.cancelWriting()
         try? FileManager.default.removeItem(at: configuration.outputURL)
     }
+}
+
+/// Shared audio encoding format for capture and export.
+public enum AudioFormat {
+    public static let sampleRate = 48_000
+    public static let channels = 2
+
+    public static let aacSettings: [String: Any] = {
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
+        return [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channels,
+            AVEncoderBitRateKey: 160_000,
+            AVChannelLayoutKey: Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size),
+        ]
+    }()
+
+    /// Interleaved 16-bit PCM, used when mixing tracks.
+    public static let pcmSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: channels,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+    ]
 }
 
 private extension CMSampleBuffer {
