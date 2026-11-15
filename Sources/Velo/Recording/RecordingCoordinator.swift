@@ -61,6 +61,7 @@ final class RecordingCoordinator: ObservableObject {
     private let camera = CameraController()
     private let bubble: CameraBubbleController
     private let drawing = LiveDrawingController()
+    private let recordingFrame = RecordingFrameController()
     private let controlBar = OverlayController<ControlBarView>(
         size: CGSize(width: 256, height: 46),
         level: .statusBar
@@ -216,6 +217,7 @@ final class RecordingCoordinator: ObservableObject {
         controlBar.hide()
         drawingToolbar.hide()
         drawing.hide()
+        recordingFrame.hide()
         canDrawOnScreen = false
         phase = .idle
         refreshCamera()
@@ -233,9 +235,12 @@ final class RecordingCoordinator: ObservableObject {
                 DrawingToolbarView(model: drawing.model) { [weak self] in self?.toggleDrawing() },
                 on: targetScreen
             ) { frame, size in
-                CGPoint(
+                let aboveY = anchor.maxY + 10
+                let belowY = anchor.minY - size.height - 10
+                let y = aboveY + size.height <= frame.maxY - 12 ? aboveY : max(frame.minY + 12, belowY)
+                return CGPoint(
                     x: min(max(anchor.midX - size.width / 2, frame.minX + 12), frame.maxX - size.width - 12),
-                    y: min(anchor.maxY + 10, frame.maxY - size.height - 12)
+                    y: y
                 )
             }
             controlBar.panel.orderFrontRegardless()
@@ -261,7 +266,10 @@ final class RecordingCoordinator: ObservableObject {
 
             phase = .starting
             canDrawOnScreen = target.recordsScreen
-            if target.recordsScreen { drawing.show(on: screen) }
+            if target.recordsScreen {
+                recordingFrame.show(for: target)
+                drawing.show(on: screen)
+            }
             controlBar.panel.isMovableByWindowBackground = true
             controlBar.show(
                 ControlBarView(coordinator: self, drawing: drawing.model),
@@ -464,6 +472,7 @@ final class RecordingCoordinator: ObservableObject {
         controlBar.hide()
         drawingToolbar.hide()
         drawing.hide()
+        recordingFrame.hide()
         canDrawOnScreen = false
         self.session = nil
 
@@ -519,6 +528,7 @@ final class RecordingCoordinator: ObservableObject {
         controlBar.hide()
         drawingToolbar.hide()
         drawing.hide()
+        recordingFrame.hide()
         canDrawOnScreen = false
         countdown.hide()
         phase = .idle
@@ -542,6 +552,7 @@ final class RecordingCoordinator: ObservableObject {
     private func tick() {
         guard let session else { return }
         elapsed = session.writer.timelineSnapshot().elapsed(at: session.now).seconds
+        recordingFrame.updateIfNeeded()
     }
 
     // MARK: - Helpers

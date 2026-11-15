@@ -296,9 +296,10 @@ private final class DrawingCanvasNSView: NSView {
             ctx.fill(bounds)
 
             ctx.saveGState()
-            ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor)
+            ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor)
             ctx.setLineWidth(3)
-            ctx.stroke(bounds.insetBy(dx: 1.5, dy: 1.5))
+            ctx.setLineDash(phase: 0, lengths: [8, 6])
+            ctx.stroke(bounds.insetBy(dx: 5, dy: 5))
             ctx.restoreGState()
         }
 

@@ -11,8 +11,8 @@ final class OverlayPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        self.level = level
         isFloatingPanel = true
+        self.level = level
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true

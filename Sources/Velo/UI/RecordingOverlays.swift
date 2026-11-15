@@ -118,3 +118,103 @@ enum OverlayPlacement {
         CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
     }
 }
+
+/// Click-through perimeter border showing which display, window, or area is currently being recorded.
+/// Excluded from captures automatically because Velo hides its own UI except the camera bubble and drawing canvas.
+@MainActor
+final class RecordingFrameController {
+    private let panel: OverlayPanel
+    private let frameView = RecordingFrameView()
+    private var trackedWindowID: CGWindowID?
+    private var trackedOutset: CGFloat = 0
+
+    init() {
+        panel = OverlayPanel(size: CGSize(width: 200, height: 200), level: .floating)
+        panel.isMovableByWindowBackground = false
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.contentView = frameView
+    }
+
+    func show(for target: CaptureTarget) {
+        guard target.recordsScreen else {
+            hide()
+            return
+        }
+        switch target {
+        case .display:
+            trackedWindowID = nil
+            trackedOutset = 0
+            frameView.cornerRadius = 0
+            frameView.lineWidth = 4
+            apply(quartzRect: target.globalRect, outset: 0)
+        case .area:
+            trackedWindowID = nil
+            trackedOutset = 3
+            frameView.cornerRadius = 6
+            frameView.lineWidth = 3
+            apply(quartzRect: target.globalRect, outset: 3)
+        case .window(let window):
+            trackedWindowID = window.windowID
+            trackedOutset = 3
+            frameView.cornerRadius = 10
+            frameView.lineWidth = 3
+            apply(quartzRect: target.globalRect, outset: 3)
+        case .camera, .audio:
+            hide()
+            return
+        }
+        panel.orderFrontRegardless()
+    }
+
+    func updateIfNeeded() {
+        guard let windowID = trackedWindowID,
+              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let info = list.first,
+              let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict) else { return }
+        apply(quartzRect: rect, outset: trackedOutset)
+    }
+
+    func hide() {
+        trackedWindowID = nil
+        panel.orderOut(nil)
+    }
+
+    private func apply(quartzRect: CGRect, outset: CGFloat) {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let cocoaRect = ScreenGeometry.quartzRect(fromCocoa: quartzRect, primaryScreenHeight: primaryHeight)
+        let frame = cocoaRect.insetBy(dx: -outset, dy: -outset)
+        guard frame.width > 0, frame.height > 0 else { return }
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+            frameView.frame = CGRect(origin: .zero, size: frame.size)
+            frameView.needsDisplay = true
+        }
+    }
+}
+
+@MainActor
+private final class RecordingFrameView: NSView {
+    var cornerRadius: CGFloat = 0
+    var lineWidth: CGFloat = 3
+
+    override var isOpaque: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.clear(bounds)
+        let inset = lineWidth / 2
+        let strokeRect = bounds.insetBy(dx: inset, dy: inset)
+        guard strokeRect.width > 0, strokeRect.height > 0 else { return }
+
+        ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.85).cgColor)
+        ctx.setLineWidth(lineWidth)
+        if cornerRadius > 0 {
+            ctx.addPath(CGPath(roundedRect: strokeRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+            ctx.strokePath()
+        } else {
+            ctx.stroke(strokeRect)
+        }
+    }
+}
