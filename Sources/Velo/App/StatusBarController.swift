@@ -8,16 +8,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let coordinator: RecordingCoordinator
     private let showRecorder: () -> Void
     private let showLibrary: () -> Void
+    private let showSettings: () -> Void
     private var cancellable: AnyCancellable?
 
     init(
         coordinator: RecordingCoordinator,
         showRecorder: @escaping () -> Void,
-        showLibrary: @escaping () -> Void
+        showLibrary: @escaping () -> Void,
+        showSettings: @escaping () -> Void
     ) {
         self.coordinator = coordinator
         self.showRecorder = showRecorder
         self.showLibrary = showLibrary
+        self.showSettings = showSettings
         super.init()
 
         let menu = NSMenu()
@@ -70,6 +73,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(action("Open Library", key: "l") { [weak self] in self?.showLibrary() })
+        menu.addItem(action("Settings…", key: ",") { [weak self] in self?.showSettings() })
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Velo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }

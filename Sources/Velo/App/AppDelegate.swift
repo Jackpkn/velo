@@ -10,11 +10,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let library = RecordingLibrary()
     private let catalog = DeviceCatalog()
     private lazy var coordinator = RecordingCoordinator(store: store, library: library)
-    private lazy var libraryModel = LibraryModel(library: library)
+    private let sharing = SharingSettings()
+    private lazy var libraryModel = LibraryModel(library: library, sharing: sharing)
 
     private var statusBar: StatusBarController?
     private var recorderWindow: NSWindow?
     private var libraryWindow: NSWindow?
+    private var settingsWindow: NSWindow?
     private var hotKeys: [HotKey] = []
     private var windowObservers: [NSObjectProtocol] = []
 
@@ -54,8 +56,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar = StatusBarController(
             coordinator: coordinator,
             showRecorder: { [weak self] in self?.showRecorder() },
-            showLibrary: { [weak self] in self?.showLibrary() }
+            showLibrary: { [weak self] in self?.showLibrary() },
+            showSettings: { [weak self] in self?.showSettings() }
         )
+        windowObservers.append(NotificationCenter.default.addObserver(
+            forName: .veloOpenSharingSettings, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showSettings() }
+        })
 
         registerHotKeys()
         showRecorder()
@@ -126,6 +134,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.setFrameAutosaveName("VeloLibrary")
         libraryWindow = window
+        present(window)
+    }
+
+    func showSettings() {
+        let window = settingsWindow ?? makeWindow(
+            title: "Velo Settings",
+            content: SharingSettingsView(settings: sharing),
+            style: [.titled, .closable],
+            onClose: nil
+        )
+        settingsWindow = window
         present(window)
     }
 

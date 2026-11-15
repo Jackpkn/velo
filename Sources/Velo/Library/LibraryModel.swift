@@ -2,24 +2,35 @@ import AppKit
 import AVFoundation
 import VeloCore
 
-/// State behind the library window: the list of recordings and file actions.
+/// State behind the library window: the list of recordings and file-level actions.
 @MainActor
 final class LibraryModel: ObservableObject {
+    enum Activity: Equatable {
+        case exporting(Double)
+        case uploading(Double)
+    }
+
     @Published private(set) var recordings: [Recording] = []
     @Published var selection: Recording.ID?
-    @Published private(set) var isExporting = false
+    @Published private(set) var activity: Activity?
     @Published var errorMessage: String?
+    @Published var notice: String?
 
     let library: RecordingLibrary
+    let sharing: SharingSettings
     private var thumbnails: [URL: NSImage] = [:]
+    private var currentJob: Task<Void, Never>?
 
-    init(library: RecordingLibrary) {
+    init(library: RecordingLibrary, sharing: SharingSettings) {
         self.library = library
+        self.sharing = sharing
     }
 
     var selectedRecording: Recording? {
         recordings.first { $0.id == selection }
     }
+
+    var isBusy: Bool { activity != nil }
 
     func reload(selecting url: URL? = nil) {
         do {
@@ -48,7 +59,7 @@ final class LibraryModel: ObservableObject {
         return image
     }
 
-    // MARK: - Actions
+    // MARK: - File actions
 
     /// Puts the file on the pasteboard so it can be pasted into Slack, Mail, Finder…
     func copyToPasteboard(_ recording: Recording) {
@@ -64,6 +75,12 @@ final class LibraryModel: ObservableObject {
     func delete(_ recording: Recording) {
         do {
             try library.trash(recording)
+            for sidecar in [EditSettings.sidecarURL(for: recording.url),
+                            ShareRecord.sidecarURL(for: recording.url),
+                            Transcript.sidecarURL(for: recording.url)]
+            where FileManager.default.fileExists(atPath: sidecar.path) {
+                try? FileManager.default.trashItem(at: sidecar, resultingItemURL: nil)
+            }
             thumbnails[recording.url] = nil
             if selection == recording.id { selection = nil }
             reload()
@@ -72,41 +89,111 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    /// Saves an edited copy (trimmed and/or auto-zoomed), leaving the original untouched.
-    func exportCopy(of recording: Recording, range: TrimRange, zoom: ZoomSettings?) async {
-        let trims = range.canTrim
-        guard trims || zoom != nil, !isExporting else { return }
-        isExporting = true
-        defer { isExporting = false }
+    func cancelCurrentJob() {
+        currentJob?.cancel()
+    }
 
-        let suffix = [trims ? "trimmed" : nil, zoom != nil ? "zoomed" : nil].compactMap { $0 }.joined(separator: ", ")
-        let output = library.newRecordingURL(suffix: "(\(suffix))")
-        let sourceLog = try? InteractionLog.read(from: recording.sidecarURL)
-        var intermediate: URL?
-        defer { intermediate.map { try? FileManager.default.removeItem(at: $0) } }
+    // MARK: - Export
+
+    /// Renders the editor's edits into a new recording, leaving the original untouched.
+    @discardableResult
+    func exportEdited(_ editor: EditorModel) async -> Recording? {
+        guard !isBusy else { return nil }
+        activity = .exporting(0)
+        defer { activity = nil }
+
+        let trim = editor.trim
+        let plan = editor.makePlan()
+        let output = library.newRecordingURL(suffix: "(edited)")
+        let range = trim.isFullRange ? nil : CMTimeRange(
+            start: CMTime(seconds: trim.start, preferredTimescale: 600),
+            end: CMTime(seconds: trim.end, preferredTimescale: 600)
+        )
 
         do {
-            var source = recording.url
-            var log = sourceLog
-            if trims {
-                let trimmedURL = zoom == nil ? output : library.newCaptureURL(pathExtension: "mp4")
-                try await MediaProcessor.trim(recording.url, to: trimmedURL, start: range.start, end: range.end)
-                if zoom != nil { intermediate = trimmedURL }
-                source = trimmedURL
-                log = log?.trimmed(start: range.start, end: range.end)
+            try await RenderPipeline.export(editor.recording.url, plan: plan, timeRange: range, to: output) { progress in
+                Task { @MainActor [weak self] in
+                    if case .exporting = self?.activity { self?.activity = .exporting(progress) }
+                }
             }
-            if let zoom {
-                guard let log else { throw RenderPipeline.RenderError.cannotExport }
-                var plan = RenderPlan(); plan.zoom = ZoomTimeline(log: log, settings: zoom); try await RenderPipeline.export(source, plan: plan, to: output)
-            }
-            // A zoomed video's clicks no longer line up with the frame, so only plain trims keep a sidecar.
-            if zoom == nil, let log {
+            // Keep clicks/cursor for re-editing when the picture wasn't transformed.
+            if plan.isIdentity, var log = editor.log {
+                log = log.trimmed(start: trim.start, end: trim.end)
                 try? log.write(to: RecordingLibrary.sidecarURL(for: output))
             }
             reload(selecting: output)
+            return selectedRecording
         } catch {
             try? FileManager.default.removeItem(at: output)
             errorMessage = "Couldn't export the video: \(error.localizedDescription)"
+            return nil
         }
     }
+
+    // MARK: - Sharing
+
+    func shareRecord(for recording: Recording) -> ShareRecord? {
+        ShareRecord.read(for: recording.url)
+    }
+
+    /// Uploads (exporting edits first if needed) and copies the public link.
+    func share(_ editor: EditorModel) {
+        guard !isBusy else { return }
+        guard sharing.isConfigured else {
+            NotificationCenter.default.post(name: .veloOpenSharingSettings, object: nil)
+            return
+        }
+        currentJob = Task {
+            var recording = editor.recording
+            if editor.hasEdits {
+                guard let exported = await exportEdited(editor) else { return }
+                recording = exported
+            }
+            await upload(recording)
+        }
+    }
+
+    private func upload(_ recording: Recording) async {
+        activity = .uploading(0)
+        defer { activity = nil }
+        do {
+            let uploader = try sharing.makeUploader()
+            let result = try await uploader.upload(fileAt: recording.url, recordedAt: recording.createdAt) { progress in
+                Task { @MainActor [weak self] in
+                    if case .uploading = self?.activity { self?.activity = .uploading(progress.fractionCompleted) }
+                }
+            }
+            try? ShareRecord(key: result.key, url: result.publicURL, sharedAt: Date()).write(for: recording.url)
+            copyLink(result.publicURL)
+            objectWillChange.send()
+        } catch UploadError.cancelled {
+            // User cancelled; nothing to report.
+        } catch {
+            let suggestion = (error as? UploadError)?.recoverySuggestion.map { "\n\n\($0)" } ?? ""
+            errorMessage = "Upload failed: \(error.localizedDescription)\(suggestion)"
+        }
+    }
+
+    func copyLink(_ url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        notice = "Link copied to clipboard"
+    }
+
+    /// Deletes the uploaded copy so the link stops working.
+    func stopSharing(_ recording: Recording) async {
+        guard let record = shareRecord(for: recording) else { return }
+        do {
+            try await sharing.makeUploader().delete(key: record.key)
+            ShareRecord.remove(for: recording.url)
+            notice = "Link disabled"
+            objectWillChange.send()
+        } catch {
+            errorMessage = "Couldn't remove the shared copy: \(error.localizedDescription)"
+        }
+    }
+}
+
+extension Notification.Name {
+    static let veloOpenSharingSettings = Notification.Name("app.velo.openSharingSettings")
 }

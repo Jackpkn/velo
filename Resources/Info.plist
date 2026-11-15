@@ -36,5 +36,7 @@
 	<string>Velo records your voice along with your screen.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Velo needs to record your screen to create videos.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Velo transcribes your recordings on this Mac to create captions. Audio never leaves your Mac.</string>
 </dict>
 </plist>
