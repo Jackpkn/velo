@@ -44,7 +44,11 @@ struct RecorderView: View {
                             Text($0 == 0 ? "Off" : "\($0) seconds").tag($0)
                         }
                     }
-                    Toggle("Show cursor", isOn: $store.options.showsCursor)
+                    Picker("Cursor", selection: $store.options.showsCursor) {
+                        Text("System cursor").tag(true)
+                        Text("Smooth cursor (added when editing)").tag(false)
+                    }
+                    .help("Smooth cursor hides the real pointer while recording; Velo then draws a gliding, resizable cursor from the recorded path.")
                 }
             }
             .formStyle(.grouped)

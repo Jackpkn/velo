@@ -7,7 +7,8 @@ struct TrimSlider: View {
     let currentTime: Double
     let onScrub: (Double) -> Void
 
-    private let handleWidth: CGFloat = 12
+    static let handleWidth: CGFloat = 12
+    private var handleWidth: CGFloat { Self.handleWidth }
     private let height: CGFloat = 36
 
     var body: some View {

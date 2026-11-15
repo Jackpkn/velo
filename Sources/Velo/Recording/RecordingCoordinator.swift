@@ -55,7 +55,7 @@ final class RecordingCoordinator: ObservableObject {
     private let bubble: CameraBubbleController
     private let controlBar = OverlayController<ControlBarView>(size: CGSize(width: 220, height: 46))
     private let countdown = OverlayController<CountdownView>(size: CGSize(width: 180, height: 180), level: .screenSaver)
-    private let clicks = ClickMonitor()
+    private let interactions = InteractionRecorder()
 
     private var startTask: Task<Void, Never>?
     private var timer: Timer?
@@ -68,6 +68,7 @@ final class RecordingCoordinator: ObservableObject {
         var writer: CaptureWriter
         var target: CaptureTarget
         var captureURL: URL
+        var showsCursor: Bool
     }
 
     init(store: OptionsStore, library: RecordingLibrary) {
@@ -161,7 +162,7 @@ final class RecordingCoordinator: ObservableObject {
         if let session {
             self.session = nil
             stopTimer()
-            clicks.stop()
+            interactions.stop()
             Task {
                 await session.recorder.stop()
                 session.writer.cancel()
@@ -191,7 +192,7 @@ final class RecordingCoordinator: ObservableObject {
             controlBar.show(ControlBarView(coordinator: self), on: screen, placement: OverlayPlacement.bottomCenter)
             try await beginCapture(target: target, options: options)
 
-            clicks.start()
+            interactions.start()
             phase = .recording
             startTimer()
         } catch is CancellationError {
@@ -313,7 +314,7 @@ final class RecordingCoordinator: ObservableObject {
             writer.cancel()
             throw error
         }
-        session = ActiveSession(recorder: recorder, writer: writer, target: target, captureURL: captureURL)
+        session = ActiveSession(recorder: recorder, writer: writer, target: target, captureURL: captureURL, showsCursor: options.showsCursor)
     }
 
     // MARK: - Stop
@@ -322,7 +323,7 @@ final class RecordingCoordinator: ObservableObject {
         guard let session else { return }
         phase = .finishing
         stopTimer()
-        clicks.stop()
+        interactions.stop()
         let stopTime = CMClockGetTime(CMClockGetHostTimeClock())
 
         await session.recorder.stop()
@@ -336,10 +337,12 @@ final class RecordingCoordinator: ObservableObject {
             try? FileManager.default.removeItem(at: session.captureURL)
 
             let log = InteractionMapper.makeLog(
-                from: clicks.events,
+                from: interactions.clicks,
+                cursor: interactions.cursor,
                 timeline: timeline,
                 captureRect: session.target.globalRect,
-                duration: timeline.elapsed(at: stopTime).seconds
+                duration: timeline.elapsed(at: stopTime).seconds,
+                systemCursorHidden: !session.showsCursor
             )
             try? log.write(to: RecordingLibrary.sidecarURL(for: outputURL))
 
@@ -370,7 +373,7 @@ final class RecordingCoordinator: ObservableObject {
             }
         }
         stopTimer()
-        clicks.stop()
+        interactions.stop()
         controlBar.hide()
         countdown.hide()
         phase = .idle
