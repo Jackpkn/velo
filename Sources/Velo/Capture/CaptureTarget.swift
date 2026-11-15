@@ -42,6 +42,15 @@ enum CaptureTarget {
         case .camera, .audio: false
         }
     }
+
+    /// ScreenCaptureKit's `desktopIndependentWindow` filter records only one app window,
+    /// so overlaid Velo windows (live drawing canvas, camera bubble) are captured only in Display and Area modes.
+    var supportsOverlayWindows: Bool {
+        switch self {
+        case .display, .area: true
+        case .window, .camera, .audio: false
+        }
+    }
 }
 
 /// Turns a `CaptureTarget` + options into ScreenCaptureKit objects.

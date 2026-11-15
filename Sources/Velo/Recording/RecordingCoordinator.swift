@@ -277,9 +277,11 @@ final class RecordingCoordinator: ObservableObject {
             try await runCountdown(seconds: options.countdownSeconds, on: screen)
 
             phase = .starting
-            canDrawOnScreen = target.recordsScreen
+            canDrawOnScreen = target.supportsOverlayWindows
             if target.recordsScreen {
                 recordingFrame.show(for: target)
+            }
+            if target.supportsOverlayWindows {
                 drawing.show(on: screen)
             }
             controlBar.panel.isMovableByWindowBackground = true
@@ -406,11 +408,12 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     private func beginScreenCapture(target: CaptureTarget, options: RecordingOptions) async throws {
-        // Re-query so the freshly shown control bar, drawing canvas and bubble are listed.
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         var keep: Set<CGWindowID> = []
         if bubble.isVisible { keep.insert(bubble.windowID) }
         if drawing.isVisible { keep.insert(drawing.windowID) }
+        // Poll briefly so newly ordered overlay windows (such as LiveDrawingOverlay)
+        // appear in SCShareableContent before SCContentFilter resolves exceptions.
+        let content = try await shareableContentWaiting(for: keep)
         let resolved = CaptureSetup.resolve(target: target, options: options, content: content, keptWindowIDs: keep)
 
         let captureURL = library.newCaptureURL()
@@ -442,6 +445,19 @@ final class RecordingCoordinator: ObservableObject {
             source: .screen(recorder), writer: writer, target: target, captureURL: captureURL,
             showsCursor: options.showsCursor, clock: CMClockGetHostTimeClock()
         )
+    }
+
+    private func shareableContentWaiting(for requiredWindowIDs: Set<CGWindowID>) async throws -> SCShareableContent {
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard !requiredWindowIDs.isEmpty else { return content }
+        for _ in 0..<20 {
+            try Task.checkCancellation()
+            let listedIDs = Set(content.windows.map(\.windowID))
+            if requiredWindowIDs.isSubset(of: listedIDs) { break }
+            try await Task.sleep(for: .milliseconds(25))
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+        return content
     }
 
     private func beginCameraCapture(options: RecordingOptions) async throws {
