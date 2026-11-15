@@ -5,14 +5,23 @@ import VeloCore
 @MainActor
 final class SharingSettings: ObservableObject {
     private static let key = "storageConfiguration.v1"
+    private static let sharePageKey = "uploadSharePage.v1"
     private let defaults: UserDefaults
     let secrets: SecretStore
 
     @Published private(set) var configuration: StorageConfiguration?
+    @Published var uploadSharePage: Bool {
+        didSet { defaults.set(uploadSharePage, forKey: Self.sharePageKey) }
+    }
 
     init(defaults: UserDefaults = .standard, secrets: SecretStore = KeychainSecretStore()) {
         self.defaults = defaults
         self.secrets = secrets
+        if defaults.object(forKey: Self.sharePageKey) == nil {
+            uploadSharePage = true
+        } else {
+            uploadSharePage = defaults.bool(forKey: Self.sharePageKey)
+        }
         if let data = defaults.data(forKey: Self.key) {
             configuration = try? JSONDecoder().decode(StorageConfiguration.self, from: data)
         }
@@ -52,6 +61,7 @@ final class SharingSettings: ObservableObject {
 /// copied again or revoked later.
 struct ShareRecord: Codable, Equatable {
     var key: String
+    var pageKey: String?
     var url: URL
     var sharedAt: Date
 

@@ -61,6 +61,8 @@ struct SharingSettingsView: View {
             Section("Credentials") {
                 TextField("Access key ID", text: $accessKeyID)
                 SecureField("Secret access key", text: $secret, prompt: Text(settings.isConfigured ? "Saved in Keychain" : ""))
+                Toggle("Include interactive HTML player page", isOn: $settings.uploadSharePage)
+                    .help("Uploads an index.html player with clickable transcript next to your video, and copies that page link.")
             }
 
             Section {

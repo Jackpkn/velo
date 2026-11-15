@@ -52,6 +52,8 @@ private struct EditorContent: View {
                     }
                     if editor.selectedZoom != nil {
                         ZoomAimOverlay(editor: editor)
+                    } else if editor.selectedAnnotation != nil {
+                        AnnotationPositionOverlay(editor: editor)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -78,6 +80,12 @@ private struct EditorContent: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                Task { await library.copyAgentPrompt(editor) }
+            } label: {
+                Label("Copy Agent Prompt", systemImage: "sparkles")
+            }
+            .help("Copy structured prompt with clicks, URLs, transcript & keyframe screenshots for any AI agent")
             Button {
                 library.copyToPasteboard(recording)
                 copied = true

@@ -30,7 +30,17 @@ final class EditorModel: ObservableObject {
     /// Zoom selected in the timeline. While set, the preview shows the full
     /// frame with the zoom area outlined so it can be aimed by clicking.
     @Published var selectedZoom: Int? {
-        didSet { if selectedZoom != oldValue { schedulePreview() } }
+        didSet {
+            if selectedZoom != nil { selectedAnnotation = nil }
+            if selectedZoom != oldValue { schedulePreview() }
+        }
+    }
+
+    /// Overlay currently selected for dragging/resizing over the video preview.
+    @Published var selectedAnnotation: UUID? {
+        didSet {
+            if selectedAnnotation != nil { selectedZoom = nil }
+        }
     }
 
     /// Extra overlays contributed by features like captions.
@@ -43,6 +53,7 @@ final class EditorModel: ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var cachedTrack: (smoothing: Double, track: CursorTrack)?
+    private var cachedCustomBackdrop: (path: String, image: CIImage)?
 
     init(recording: Recording) {
         self.recording = recording
@@ -150,6 +161,59 @@ final class EditorModel: ObservableObject {
         return ZoomState(scale: settings.zoom.scale, focusX: focus.x, focusY: focus.y)
     }
 
+    // MARK: - Annotations
+
+    var selectedAnnotationItem: AnnotationOverlay? {
+        guard let id = selectedAnnotation else { return nil }
+        return settings.annotations.first { $0.id == id }
+    }
+
+    func addAnnotation(_ kind: AnnotationOverlay.Kind) {
+        let start = max(0, min(currentTime, max(0, duration - 0.5)))
+        let end = min(max(start + 3.0, min(duration, start + 0.5)), max(duration, start + 0.5))
+        let overlay: AnnotationOverlay
+        switch kind {
+        case .box:
+            overlay = AnnotationOverlay(
+                kind: .box, start: start, end: end,
+                x: 0.34, y: 0.34, width: 0.32, height: 0.24,
+                color: RGBAColor(red: 1.0, green: 0.23, blue: 0.19)
+            )
+        case .arrow:
+            overlay = AnnotationOverlay(
+                kind: .arrow, start: start, end: end,
+                x: 0.35, y: 0.62, width: 0.56, height: 0.42,
+                color: RGBAColor(red: 1.0, green: 0.80, blue: 0.0)
+            )
+        case .text:
+            overlay = AnnotationOverlay(
+                kind: .text, start: start, end: end,
+                x: 0.50, y: 0.22, text: "Step 1",
+                color: RGBAColor(red: 0.04, green: 0.52, blue: 1.0)
+            )
+        case .blur:
+            overlay = AnnotationOverlay(
+                kind: .blur, start: start, end: end,
+                x: 0.34, y: 0.38, width: 0.32, height: 0.14,
+                color: RGBAColor(red: 0.55, green: 0.55, blue: 0.58)
+            )
+        }
+        settings.annotations.append(overlay)
+        selectedAnnotation = overlay.id
+    }
+
+    func updateAnnotation(_ id: UUID, _ mutate: (inout AnnotationOverlay) -> Void) {
+        guard let index = settings.annotations.firstIndex(where: { $0.id == id }) else { return }
+        var copy = settings.annotations[index]
+        mutate(&copy)
+        settings.annotations[index] = copy
+    }
+
+    func removeAnnotation(_ id: UUID) {
+        settings.annotations.removeAll { $0.id == id }
+        if selectedAnnotation == id { selectedAnnotation = nil }
+    }
+
     // MARK: - Render plan
 
     var hasCursorPath: Bool { !(log?.cursor.isEmpty ?? true) }
@@ -173,6 +237,9 @@ final class EditorModel: ObservableObject {
             plan.zoom = ZoomTimeline(settings: settings.zoom, segments: zoomSegments)
         }
         plan.background = settings.background
+        if settings.background.enabled, let path = settings.background.customImagePath {
+            plan.customBackdropImage = loadCustomBackdrop(path: path)
+        }
         if settings.cursor.renderCursor, let track = cursorTrack, let image = CursorImageProvider.arrow {
             plan.cursorTrack = track
             plan.cursorImage = image
@@ -184,7 +251,17 @@ final class EditorModel: ObservableObject {
         if settings.captions.burnIn {
             plan.captions = captionOverlays
         }
+        plan.annotations = settings.annotations
         return plan
+    }
+
+    private func loadCustomBackdrop(path: String) -> CIImage? {
+        if let cachedCustomBackdrop, cachedCustomBackdrop.path == path {
+            return cachedCustomBackdrop.image
+        }
+        guard let image = CIImage(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        cachedCustomBackdrop = (path, image)
+        return image
     }
 
     /// Whether exporting would produce something different from the original.
@@ -257,6 +334,7 @@ final class EditorModel: ObservableObject {
             seek(to: range.start)
         }
         selectedZoom = nil
+        selectedAnnotation = nil
         player.play()
     }
 }

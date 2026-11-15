@@ -126,12 +126,24 @@ private struct ZoomLane: View {
 
 /// Shown over the player while a zoom is selected: outlines the zoomed area and
 /// lets the user click to choose where the zoom points.
+enum VideoLayout {
+    static func fittedRect(content: CGSize, in container: CGSize) -> CGRect {
+        guard content.width > 0, content.height > 0 else { return CGRect(origin: .zero, size: container) }
+        let scale = min(container.width / content.width, container.height / content.height)
+        let size = CGSize(width: content.width * scale, height: content.height * scale)
+        return CGRect(x: (container.width - size.width) / 2, y: (container.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+}
+
+/// Shown over the video while a zoom segment is selected, letting the user
+/// click where the camera should point.
 struct ZoomAimOverlay: View {
     @ObservedObject var editor: EditorModel
 
     var body: some View {
         GeometryReader { geometry in
-            let video = fittedRect(content: editor.videoSize, in: geometry.size)
+            let video = VideoLayout.fittedRect(content: editor.videoSize, in: geometry.size)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(0.001)
                     .contentShape(Rectangle())
@@ -173,13 +185,5 @@ struct ZoomAimOverlay: View {
                 .padding(10)
             }
         }
-    }
-
-    private func fittedRect(content: CGSize, in container: CGSize) -> CGRect {
-        guard content.width > 0, content.height > 0 else { return CGRect(origin: .zero, size: container) }
-        let scale = min(container.width / content.width, container.height / content.height)
-        let size = CGSize(width: content.width * scale, height: content.height * scale)
-        return CGRect(x: (container.width - size.width) / 2, y: (container.height - size.height) / 2,
-                      width: size.width, height: size.height)
     }
 }

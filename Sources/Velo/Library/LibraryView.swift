@@ -4,6 +4,7 @@ import VeloCore
 struct LibraryView: View {
     @ObservedObject var model: LibraryModel
     let newRecording: () -> Void
+    @ViewState private var showStitchSheet = false
 
     var body: some View {
         NavigationSplitView {
@@ -34,11 +35,23 @@ struct LibraryView: View {
         }
         .toolbar {
             ToolbarItem {
+                Button {
+                    showStitchSheet = true
+                } label: {
+                    Label("Combine Clips", systemImage: "film.stack")
+                }
+                .disabled(model.recordings.count < 2 || model.isBusy)
+                .help("Combine two or more recordings into one")
+            }
+            ToolbarItem {
                 Button(action: newRecording) {
                     Label("New Recording", systemImage: "record.circle")
                 }
                 .help("New Recording")
             }
+        }
+        .sheet(isPresented: $showStitchSheet) {
+            StitchClipsSheet(library: model) { showStitchSheet = false }
         }
         .alert(
             "Something went wrong",

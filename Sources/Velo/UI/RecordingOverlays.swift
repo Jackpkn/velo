@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 import VeloCore
 
-/// Floating pill shown while recording: timer, pause/resume, stop, discard.
+/// Floating pill shown while recording: timer, pause/resume, draw, stop, discard.
 struct ControlBarView: View {
     @ObservedObject var coordinator: RecordingCoordinator
+    @ObservedObject var drawing: LiveDrawingModel
 
     var body: some View {
         HStack(spacing: 10) {
@@ -29,6 +30,20 @@ struct ControlBarView: View {
                 help: coordinator.phase == .paused ? "Resume (⌥⇧P)" : "Pause (⌥⇧P)",
                 action: coordinator.togglePause
             )
+
+            if coordinator.canDrawOnScreen {
+                Button(action: coordinator.toggleDrawing) {
+                    Image(systemName: drawing.isDrawingMode ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(drawing.isDrawingMode ? Color.accentColor : .primary)
+                        .frame(width: 28, height: 28)
+                        .background(drawing.isDrawingMode ? Color.accentColor.opacity(0.22) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                }
+                .help(drawing.isDrawingMode ? "Finish drawing" : "Draw on screen while recording")
+            }
+
             iconButton("trash", help: "Discard recording", action: coordinator.confirmCancel)
         }
         .buttonStyle(.plain)

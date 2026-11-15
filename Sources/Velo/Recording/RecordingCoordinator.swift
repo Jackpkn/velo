@@ -49,6 +49,7 @@ final class RecordingCoordinator: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var elapsed: Double = 0
+    @Published private(set) var canDrawOnScreen = false
 
     /// Called after a recording has been saved.
     var onRecordingSaved: ((Recording) -> Void)?
@@ -59,7 +60,15 @@ final class RecordingCoordinator: ObservableObject {
     private let library: RecordingLibrary
     private let camera = CameraController()
     private let bubble: CameraBubbleController
-    private let controlBar = OverlayController<ControlBarView>(size: CGSize(width: 220, height: 46))
+    private let drawing = LiveDrawingController()
+    private let controlBar = OverlayController<ControlBarView>(
+        size: CGSize(width: 256, height: 46),
+        level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
+    )
+    private let drawingToolbar = OverlayController<DrawingToolbarView>(
+        size: CGSize(width: 360, height: 40),
+        level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
+    )
     private let countdown = OverlayController<CountdownView>(size: CGSize(width: 180, height: 180), level: .screenSaver)
     private let interactions = InteractionRecorder()
 
@@ -193,8 +202,32 @@ final class RecordingCoordinator: ObservableObject {
             }
         }
         controlBar.hide()
+        drawingToolbar.hide()
+        drawing.hide()
+        canDrawOnScreen = false
         phase = .idle
         refreshCamera()
+    }
+
+    func toggleDrawing() {
+        guard canDrawOnScreen else { return }
+        let enable = !drawing.model.isDrawingMode
+        drawing.setDrawingEnabled(enable)
+        if enable {
+            let anchor = controlBar.panel.frame
+            let targetScreen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? .main
+            drawingToolbar.show(
+                DrawingToolbarView(model: drawing.model) { [weak self] in self?.toggleDrawing() },
+                on: targetScreen
+            ) { frame, size in
+                CGPoint(
+                    x: min(max(anchor.midX - size.width / 2, frame.minX + 12), frame.maxX - size.width - 12),
+                    y: anchor.maxY + 10
+                )
+            }
+        } else {
+            drawingToolbar.hide()
+        }
     }
 
     // MARK: - Start
@@ -213,7 +246,13 @@ final class RecordingCoordinator: ObservableObject {
             try await runCountdown(seconds: options.countdownSeconds, on: screen)
 
             phase = .starting
-            controlBar.show(ControlBarView(coordinator: self), on: screen, placement: OverlayPlacement.bottomCenter)
+            canDrawOnScreen = target.recordsScreen
+            if target.recordsScreen { drawing.show(on: screen) }
+            controlBar.show(
+                ControlBarView(coordinator: self, drawing: drawing.model),
+                on: screen,
+                placement: OverlayPlacement.bottomCenter
+            )
             try await beginCapture(target: target, options: options)
 
             if target.recordsScreen { interactions.start() }
@@ -332,9 +371,11 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     private func beginScreenCapture(target: CaptureTarget, options: RecordingOptions) async throws {
-        // Re-query so the freshly shown control bar and bubble are listed.
+        // Re-query so the freshly shown control bar, drawing canvas and bubble are listed.
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let keep: Set<CGWindowID> = bubble.isVisible ? [bubble.windowID] : []
+        var keep: Set<CGWindowID> = []
+        if bubble.isVisible { keep.insert(bubble.windowID) }
+        if drawing.isVisible { keep.insert(drawing.windowID) }
         let resolved = CaptureSetup.resolve(target: target, options: options, content: content, keptWindowIDs: keep)
 
         let captureURL = library.newCaptureURL()
@@ -406,6 +447,9 @@ final class RecordingCoordinator: ObservableObject {
 
         await stopSource(of: session)
         controlBar.hide()
+        drawingToolbar.hide()
+        drawing.hide()
+        canDrawOnScreen = false
         self.session = nil
 
         do {
@@ -420,6 +464,7 @@ final class RecordingCoordinator: ObservableObject {
                 let log = InteractionMapper.makeLog(
                     from: interactions.clicks,
                     cursor: interactions.cursor,
+                    contexts: interactions.contexts,
                     timeline: timeline,
                     captureRect: session.target.globalRect,
                     duration: timeline.elapsed(at: stopTime).seconds,
@@ -457,6 +502,9 @@ final class RecordingCoordinator: ObservableObject {
         stopTimer()
         interactions.stop()
         controlBar.hide()
+        drawingToolbar.hide()
+        drawing.hide()
+        canDrawOnScreen = false
         countdown.hide()
         phase = .idle
         refreshCamera()

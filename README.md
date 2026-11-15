@@ -4,18 +4,21 @@ A fast, native screen recorder and editor for macOS: Loom-style recording plus S
 
 - **Five recording modes:** **Full Screen**, **Window**, **Area**, **Camera** (HD webcam + mic, no screen), and **Audio** (mic and/or Mac system audio saved as `.m4a`)
 - **Hide while recording:** automatically exclude Notifications, Desktop icons, and chosen apps from Full Screen or Area recordings without closing them
+- **Live drawing while recording:** pen, arrow, box, highlighter, and laser fade-out directly on screen from the floating control bar
 - **Camera bubble** you can drag, resize (double-click) and hide (right-click). It appears in the video exactly as you see it
 - **Mic + system audio**, mixed into a single track that plays correctly everywhere
-- **Floating control bar** with timer, pause/resume, stop and discard. It is never recorded
+- **Floating control bar** with timer, pause/resume, draw, stop and discard. It is never recorded
 - **3-2-1 countdown**, **global hotkeys** (no Accessibility permission needed)
-- **Library** with instant playback, **frame-accurate trim**, one-click **Copy Video** (paste into Slack, Mail…), reveal and delete
+- **Library** with instant playback, **frame-accurate trim**, **Combine Clips** (stitch multiple recordings + sidecars), one-click **Copy Video**, reveal and delete
 - **Editor** with live preview; every edit is non-destructive and saved per recording:
   - **Auto-zoom** on clicks (smooth ease, pans between nearby clicks), plus **manual zoom editing**: add, drag, resize, delete, and click the video to aim
-  - **Backgrounds:** gradient/solid backdrop, padding, rounded corners, shadow
+  - **Backgrounds:** gradient/solid or custom image backdrop (with optional blur), padding, rounded corners, shadow
+  - **Overlays:** add and drag timed **Box**, **Arrow**, **Text**, and **Blur / Redact** regions
   - **Smooth cursor:** record with the real pointer hidden, then Velo redraws a gliding, resizable cursor from the recorded path; **click highlights** work on any recording
   - **Captions:** on-device transcription (SpeechAnalyzer), burned-in captions, SRT/WebVTT/text export, clickable transcript
   - **Trim**, then one-pass **export** with progress
-- **Share links** to your own S3-compatible storage (Cloudflare R2, AWS S3, Backblaze B2, MinIO…), with copy link / stop sharing. SigV4 signing is implemented natively and your secret stays in the Keychain
+- **Ship with AI Agents & MCP (`velo-mcp`):** captures active app, window title, browser URL, clicks, spoken transcript, and click keyframe screenshots into one-click **Copy Agent Prompt**, plus a bundled stdio MCP server at `/Applications/Velo.app/Contents/MacOS/velo-mcp`
+- **Share links** to your own S3-compatible storage (Cloudflare R2, AWS S3, Backblaze B2, MinIO…), optionally uploading an interactive HTML player page with clickable transcript next to your video. SigV4 signing is implemented natively and your secret stays in the Keychain
 - **Automation:** `velo://record`, `velo://stop`, `velo://toggle`, `velo://pause`, `velo://library`, `velo://settings`
 
 | Shortcut | Action |

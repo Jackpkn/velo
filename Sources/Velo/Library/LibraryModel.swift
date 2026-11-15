@@ -8,6 +8,7 @@ final class LibraryModel: ObservableObject {
     enum Activity: Equatable {
         case exporting(Double)
         case uploading(Double)
+        case stitching
     }
 
     @Published private(set) var recordings: [Recording] = []
@@ -82,6 +83,10 @@ final class LibraryModel: ObservableObject {
             where FileManager.default.fileExists(atPath: sidecar.path) {
                 try? FileManager.default.trashItem(at: sidecar, resultingItemURL: nil)
             }
+            let keyframesDir = KeyframeExtractor.keyframesDirectory(for: recording.url, library: library)
+            if FileManager.default.fileExists(atPath: keyframesDir.path) {
+                try? FileManager.default.removeItem(at: keyframesDir)
+            }
             thumbnails[recording.url] = nil
             if selection == recording.id { selection = nil }
             reload()
@@ -144,6 +149,55 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    /// Extracts keyframes (when video) + transcript + clicks + URLs and copies an Agent Prompt.
+    func copyAgentPrompt(_ editor: EditorModel, goal: String? = nil) async {
+        let recording = editor.recording
+        let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: recording.url))
+        var keyframes: [AgentKeyframe] = []
+        if !recording.isAudioOnly {
+            let dir = KeyframeExtractor.keyframesDirectory(for: recording.url, library: library)
+            keyframes = (try? await KeyframeExtractor.extract(
+                from: recording.url,
+                log: editor.log,
+                to: dir
+            )) ?? []
+        }
+        let prompt = AgentPromptBuilder.build(
+            recording: recording,
+            duration: editor.duration,
+            log: editor.log,
+            transcript: transcript,
+            keyframes: keyframes,
+            options: AgentPromptOptions(userGoal: goal)
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(prompt, forType: .string)
+        notice = keyframes.isEmpty ? "Agent prompt copied" : "Agent prompt + \(keyframes.count) screenshots copied"
+    }
+
+    /// Concatenates two or more clips from the library into a new recording.
+    @discardableResult
+    func stitch(_ recordings: [Recording]) async -> Recording? {
+        guard !isBusy, recordings.count >= 2 else { return nil }
+        activity = .stitching
+        defer { activity = nil }
+
+        let allAudio = recordings.allSatisfy(\.isAudioOnly)
+        let output = library.newRecordingURL(suffix: "(stitched)", pathExtension: allAudio ? "m4a" : "mp4")
+        let inputs = recordings.map(\.url)
+        do {
+            let durations = try await MediaProcessor.stitch(inputs, to: output)
+            MediaProcessor.stitchSidecars(for: inputs, durations: durations, to: output)
+            reload(selecting: output)
+            notice = "Combined \(recordings.count) clips"
+            return selectedRecording
+        } catch {
+            try? FileManager.default.removeItem(at: output)
+            errorMessage = "Couldn't combine clips: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     // MARK: - Sharing
 
     func shareRecord(for recording: Recording) -> ShareRecord? {
@@ -177,8 +231,39 @@ final class LibraryModel: ObservableObject {
                     if case .uploading = self.activity { self.activity = .uploading(progress.fractionCompleted) }
                 }
             }
-            try? ShareRecord(key: result.key, url: result.publicURL, sharedAt: Date()).write(for: recording.url)
-            copyLink(result.publicURL)
+
+            var shareURL = result.publicURL
+            var pageKey: String?
+            if sharing.uploadSharePage {
+                let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: recording.url))
+                let asset = AVURLAsset(url: recording.url)
+                let durationTime = try? await asset.load(.duration)
+                let duration = (durationTime?.isNumeric == true) ? (durationTime?.seconds ?? 0) : 0
+                let html = SharePageBuilder.html(for: SharePageContext(
+                    title: recording.title,
+                    mediaURL: result.publicURL,
+                    isAudioOnly: recording.isAudioOnly,
+                    duration: duration,
+                    recordedAt: recording.createdAt,
+                    transcript: transcript
+                ))
+                let tempHTML = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString)
+                    .appendingPathExtension("html")
+                defer { try? FileManager.default.removeItem(at: tempHTML) }
+                try html.write(to: tempHTML, atomically: true, encoding: .utf8)
+                let candidatePageKey = SharePageBuilder.htmlKey(forMediaKey: result.key)
+                let pageResult = try await uploader.upload(
+                    fileAt: tempHTML,
+                    key: candidatePageKey,
+                    contentType: "text/html; charset=utf-8"
+                )
+                pageKey = pageResult.key
+                shareURL = pageResult.publicURL
+            }
+
+            try? ShareRecord(key: result.key, pageKey: pageKey, url: shareURL, sharedAt: Date()).write(for: recording.url)
+            copyLink(shareURL)
             objectWillChange.send()
         } catch UploadError.cancelled {
             // User cancelled; nothing to report.
@@ -194,11 +279,15 @@ final class LibraryModel: ObservableObject {
         notice = "Link copied to clipboard"
     }
 
-    /// Deletes the uploaded copy so the link stops working.
+    /// Deletes the uploaded copy (and HTML share page if uploaded) so the link stops working.
     func stopSharing(_ recording: Recording) async {
         guard let record = shareRecord(for: recording) else { return }
         do {
-            try await sharing.makeUploader().delete(key: record.key)
+            let uploader = try sharing.makeUploader()
+            try await uploader.delete(key: record.key)
+            if let pageKey = record.pageKey {
+                try? await uploader.delete(key: pageKey)
+            }
             ShareRecord.remove(for: recording.url)
             notice = "Link disabled"
             objectWillChange.send()
