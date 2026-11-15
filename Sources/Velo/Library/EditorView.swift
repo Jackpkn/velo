@@ -44,6 +44,12 @@ private struct EditorContent: View {
                 header
                 ZStack {
                     PlayerView(player: editor.player)
+                    if recording.isAudioOnly {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 72, weight: .light))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .allowsHitTesting(false)
+                    }
                     if editor.selectedZoom != nil {
                         ZoomAimOverlay(editor: editor)
                     }
@@ -52,7 +58,7 @@ private struct EditorContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 transport
-                TimelineView(editor: editor)
+                TimelineView(editor: editor, showsZoomLane: !recording.isAudioOnly)
             }
             .padding(16)
 
@@ -114,13 +120,15 @@ private struct EditorContent: View {
                     .font(.caption)
             }
             Spacer()
-            Button {
-                editor.addZoom()
-            } label: {
-                Label("Add Zoom", systemImage: "plus.magnifyingglass")
+            if !recording.isAudioOnly {
+                Button {
+                    editor.addZoom()
+                } label: {
+                    Label("Add Zoom", systemImage: "plus.magnifyingglass")
+                }
+                .controlSize(.small)
+                .help("Add a zoom at the playhead (or double-click the zoom lane)")
             }
-            .controlSize(.small)
-            .help("Add a zoom at the playhead (or double-click the zoom lane)")
         }
     }
 

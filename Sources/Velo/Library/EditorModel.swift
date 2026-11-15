@@ -188,7 +188,9 @@ final class EditorModel: ObservableObject {
     }
 
     /// Whether exporting would produce something different from the original.
-    var hasEdits: Bool { !makePlan().isIdentity || !trim.isFullRange }
+    var hasEdits: Bool {
+        recording.isAudioOnly ? !trim.isFullRange : (!makePlan().isIdentity || !trim.isFullRange)
+    }
 
     // MARK: - Preview & persistence
 

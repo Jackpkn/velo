@@ -74,7 +74,7 @@ private struct RecordingRow: View {
                 if let thumbnail {
                     Image(nsImage: thumbnail).resizable().aspectRatio(contentMode: .fill)
                 } else {
-                    Image(systemName: "video").foregroundStyle(.secondary)
+                    Image(systemName: recording.isAudioOnly ? "waveform" : "video").foregroundStyle(.secondary)
                 }
             }
             .frame(width: 72, height: 44)

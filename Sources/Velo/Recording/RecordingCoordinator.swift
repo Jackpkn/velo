@@ -26,6 +26,8 @@ final class RecordingCoordinator: ObservableObject {
 
     enum CoordinatorError: LocalizedError {
         case screenRecordingDenied
+        case cameraDenied
+        case noAudioSource
         case noDisplay
         case windowUnavailable
 
@@ -33,6 +35,10 @@ final class RecordingCoordinator: ObservableObject {
             switch self {
             case .screenRecordingDenied:
                 "Turn on Velo in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Velo.\n\nIf Velo is already switched on, select it, remove it with the – button, and add it again. An entry left over from an older build no longer matches."
+            case .cameraDenied:
+                "Velo needs Camera access for camera recordings. Allow it in System Settings → Privacy & Security → Camera."
+            case .noAudioSource:
+                "Turn on the microphone or system audio to make an audio recording (and check Microphone access in System Settings)."
             case .noDisplay:
                 "No display is available to record."
             case .windowUnavailable:
@@ -64,11 +70,26 @@ final class RecordingCoordinator: ObservableObject {
     private var didRequestScreenAccess = false
 
     private struct ActiveSession {
-        var recorder: ScreenRecorder
+        enum Source {
+            case screen(ScreenRecorder)
+            case camera
+        }
+        var source: Source
         var writer: CaptureWriter
         var target: CaptureTarget
         var captureURL: URL
         var showsCursor: Bool
+        /// Clock the samples are stamped with; pauses and stop must use it too.
+        var clock: CMClock
+        var now: CMTime { CMClockGetTime(clock) }
+    }
+
+    /// Stops whichever device is feeding the session's writer.
+    private func stopSource(of session: ActiveSession) async {
+        switch session.source {
+        case .screen(let recorder): await recorder.stop()
+        case .camera: await camera.stopRecording()
+        }
     }
 
     init(store: OptionsStore, library: RecordingLibrary) {
@@ -90,7 +111,10 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     func refreshCamera() {
-        let wanted = store.options.cameraEnabled && (isPreviewingCamera || phase != .idle)
+        let mode = store.options.mode
+        // Camera mode always previews; screen modes only with the bubble enabled; audio never.
+        let usesCamera = mode == .camera || (mode.capturesScreen && store.options.cameraEnabled)
+        let wanted = usesCamera && (isPreviewingCamera || phase != .idle)
         if wanted {
             Task {
                 guard await Permissions.requestAccess(for: .video) else { return }
@@ -126,10 +150,10 @@ final class RecordingCoordinator: ObservableObject {
         guard let session else { return }
         switch phase {
         case .recording:
-            session.writer.pause()
+            session.writer.pause(at: session.now)
             phase = .paused
         case .paused:
-            session.writer.resume()
+            session.writer.resume(at: session.now)
             phase = .recording
         default:
             break
@@ -164,7 +188,7 @@ final class RecordingCoordinator: ObservableObject {
             stopTimer()
             interactions.stop()
             Task {
-                await session.recorder.stop()
+                await stopSource(of: session)
                 session.writer.cancel()
             }
         }
@@ -192,7 +216,7 @@ final class RecordingCoordinator: ObservableObject {
             controlBar.show(ControlBarView(coordinator: self), on: screen, placement: OverlayPlacement.bottomCenter)
             try await beginCapture(target: target, options: options)
 
-            interactions.start()
+            if target.recordsScreen { interactions.start() }
             phase = .recording
             startTimer()
         } catch is CancellationError {
@@ -211,7 +235,12 @@ final class RecordingCoordinator: ObservableObject {
     /// make Velo re-prompt even though access was already given. The system prompt
     /// is shown at most once per launch.
     private func ensurePermissions(for requested: RecordingOptions) async throws -> RecordingOptions {
-        guard await Permissions.canCaptureScreen() else {
+        var options = requested
+
+        // Camera recordings don't touch the screen; everything else (including
+        // system audio) goes through ScreenCaptureKit.
+        let needsScreen = options.mode != .camera
+        if needsScreen, !(await Permissions.canCaptureScreen()) {
             if !didRequestScreenAccess {
                 didRequestScreenAccess = true
                 Permissions.requestScreenRecording()
@@ -219,21 +248,36 @@ final class RecordingCoordinator: ObservableObject {
             throw CoordinatorError.screenRecordingDenied
         }
 
-        var options = requested
-        // A missing mic/camera grant shouldn't block recording; just leave that source out.
+        // A missing mic/camera grant shouldn't block recording; just leave that source out…
         if options.microphoneEnabled, !(await Permissions.requestAccess(for: .audio)) {
             options.microphoneEnabled = false
         }
-        if options.cameraEnabled, !(await Permissions.requestAccess(for: .video)) {
+        let wantsCamera = options.mode == .camera || (options.mode.capturesScreen && options.cameraEnabled)
+        if wantsCamera, !(await Permissions.requestAccess(for: .video)) {
             options.cameraEnabled = false
+            // …unless it's the whole point of the recording.
+            if options.mode == .camera { throw CoordinatorError.cameraDenied }
         }
+        if options.mode == .audio, !options.microphoneEnabled, !options.systemAudioEnabled {
+            throw CoordinatorError.noAudioSource
+        }
+        if options.mode == .camera { options.systemAudioEnabled = false }
         return options
     }
 
     private func resolveTarget(options: RecordingOptions) async throws -> CaptureTarget {
+        if options.mode == .camera { return .camera }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
         switch options.mode {
+        case .camera:
+            return .camera
+
+        case .audio:
+            guard let display = content.displays.first(where: { $0.displayID == NSScreen.main?.displayID })
+                    ?? content.displays.first else { throw CoordinatorError.noDisplay }
+            return .audio(display)
+
         case .display:
             let id = options.displayID ?? NSScreen.main?.displayID
             guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
@@ -275,46 +319,80 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     private func beginCapture(target: CaptureTarget, options: RecordingOptions) async throws {
-        // Re-query so the freshly shown control bar is listed and can be excluded.
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let resolved = CaptureSetup.resolve(
-            target: target,
-            options: options,
-            content: content,
-            excludedWindowIDs: [controlBar.panel.windowID, countdown.panel.windowID]
-        )
-
         try library.prepare()
+        if case .camera = target {
+            try await beginCameraCapture(options: options)
+        } else {
+            try await beginScreenCapture(target: target, options: options)
+        }
+    }
+
+    private func makeWriterQueue() -> DispatchQueue {
+        DispatchQueue(label: "app.velo.capture", qos: .userInteractive)
+    }
+
+    private func beginScreenCapture(target: CaptureTarget, options: RecordingOptions) async throws {
+        // Re-query so the freshly shown control bar and bubble are listed.
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let keep: Set<CGWindowID> = bubble.isVisible ? [bubble.windowID] : []
+        let resolved = CaptureSetup.resolve(target: target, options: options, content: content, keptWindowIDs: keep)
+
         let captureURL = library.newCaptureURL()
         var audioSources: Set<CaptureWriter.AudioSource> = []
         if resolved.configuration.capturesAudio { audioSources.insert(.system) }
         if resolved.configuration.captureMicrophone { audioSources.insert(.microphone) }
 
-        let writer = try CaptureWriter(
-            configuration: .init(
-                outputURL: captureURL,
-                width: resolved.pixelWidth,
-                height: resolved.pixelHeight,
-                frameRate: options.frameRate,
-                codec: options.codec,
-                audioSources: audioSources
-            ),
-            queue: DispatchQueue(label: "app.velo.capture", qos: .userInteractive)
-        )
+        let configuration: CaptureWriter.Configuration = resolved.capturesVideo
+            ? .init(outputURL: captureURL, width: resolved.pixelWidth, height: resolved.pixelHeight,
+                    frameRate: options.frameRate, codec: options.codec, audioSources: audioSources)
+            : .audioOnly(outputURL: captureURL, audioSources: audioSources)
+        let writer = try CaptureWriter(configuration: configuration, queue: makeWriterQueue())
+
         let recorder = ScreenRecorder(writer: writer)
         recorder.onStreamError = { [weak self] error in
             Task { @MainActor in self?.handleStreamStopped(error) }
         }
 
         do {
-            try await recorder.start(filter: resolved.filter, configuration: resolved.configuration)
+            try await recorder.start(filter: resolved.filter, configuration: resolved.configuration,
+                                     capturesVideo: resolved.capturesVideo)
             try Task.checkCancellation()
         } catch {
             await recorder.stop()
             writer.cancel()
             throw error
         }
-        session = ActiveSession(recorder: recorder, writer: writer, target: target, captureURL: captureURL, showsCursor: options.showsCursor)
+        session = ActiveSession(
+            source: .screen(recorder), writer: writer, target: target, captureURL: captureURL,
+            showsCursor: options.showsCursor, clock: CMClockGetHostTimeClock()
+        )
+    }
+
+    private func beginCameraCapture(options: RecordingOptions) async throws {
+        let dimensions = try await camera.prepareForRecording(deviceID: options.cameraID)
+        let captureURL = library.newCaptureURL()
+        let writer = try CaptureWriter(
+            configuration: .init(
+                outputURL: captureURL,
+                width: Int(dimensions.width), height: Int(dimensions.height),
+                frameRate: 30, codec: options.codec,
+                audioSources: options.microphoneEnabled ? [.microphone] : []
+            ),
+            queue: makeWriterQueue()
+        )
+        do {
+            try await camera.startRecording(to: writer, microphoneID: options.microphoneID,
+                                            includeMicrophone: options.microphoneEnabled)
+            try Task.checkCancellation()
+        } catch {
+            await camera.stopRecording()
+            writer.cancel()
+            throw error
+        }
+        session = ActiveSession(
+            source: .camera, writer: writer, target: .camera, captureURL: captureURL,
+            showsCursor: true, clock: camera.clock
+        )
     }
 
     // MARK: - Stop
@@ -324,27 +402,31 @@ final class RecordingCoordinator: ObservableObject {
         phase = .finishing
         stopTimer()
         interactions.stop()
-        let stopTime = CMClockGetTime(CMClockGetHostTimeClock())
+        let stopTime = session.now
 
-        await session.recorder.stop()
+        await stopSource(of: session)
         controlBar.hide()
         self.session = nil
 
         do {
-            let timeline = try await session.writer.finish()
-            let outputURL = library.newRecordingURL()
+            let timeline = try await session.writer.finish(at: stopTime)
+            let isAudio: Bool
+            if case .audio = session.target { isAudio = true } else { isAudio = false }
+            let outputURL = library.newRecordingURL(pathExtension: isAudio ? "m4a" : "mp4")
             try await MediaProcessor.finalize(capture: session.captureURL, to: outputURL)
             try? FileManager.default.removeItem(at: session.captureURL)
 
-            let log = InteractionMapper.makeLog(
-                from: interactions.clicks,
-                cursor: interactions.cursor,
-                timeline: timeline,
-                captureRect: session.target.globalRect,
-                duration: timeline.elapsed(at: stopTime).seconds,
-                systemCursorHidden: !session.showsCursor
-            )
-            try? log.write(to: RecordingLibrary.sidecarURL(for: outputURL))
+            if session.target.recordsScreen {
+                let log = InteractionMapper.makeLog(
+                    from: interactions.clicks,
+                    cursor: interactions.cursor,
+                    timeline: timeline,
+                    captureRect: session.target.globalRect,
+                    duration: timeline.elapsed(at: stopTime).seconds,
+                    systemCursorHidden: !session.showsCursor
+                )
+                try? log.write(to: RecordingLibrary.sidecarURL(for: outputURL))
+            }
 
             phase = .idle
             refreshCamera()
@@ -368,7 +450,7 @@ final class RecordingCoordinator: ObservableObject {
         if let session {
             self.session = nil
             Task {
-                await session.recorder.stop()
+                await stopSource(of: session)
                 session.writer.cancel()
             }
         }
@@ -396,8 +478,7 @@ final class RecordingCoordinator: ObservableObject {
 
     private func tick() {
         guard let session else { return }
-        let now = CMClockGetTime(CMClockGetHostTimeClock())
-        elapsed = session.writer.timelineSnapshot().elapsed(at: now).seconds
+        elapsed = session.writer.timelineSnapshot().elapsed(at: session.now).seconds
     }
 
     // MARK: - Helpers

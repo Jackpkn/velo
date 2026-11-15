@@ -2,7 +2,8 @@
 
 A fast, native screen recorder and editor for macOS: Loom-style recording plus Screen Studio-style editing, running on your Mac. No account, no subscription. Share links upload only to storage *you* own.
 
-- **Screen, window or area** capture via ScreenCaptureKit, with hardware H.264/HEVC encoding
+- **Five recording modes:** **Full Screen**, **Window**, **Area**, **Camera** (HD webcam + mic, no screen), and **Audio** (mic and/or Mac system audio saved as `.m4a`)
+- **Hide while recording:** automatically exclude Notifications, Desktop icons, and chosen apps from Full Screen or Area recordings without closing them
 - **Camera bubble** you can drag, resize (double-click) and hide (right-click). It appears in the video exactly as you see it
 - **Mic + system audio**, mixed into a single track that plays correctly everywhere
 - **Floating control bar** with timer, pause/resume, stop and discard. It is never recorded
@@ -102,9 +103,4 @@ Design choices:
 
 ## Roadmap
 
-- Manual zoom editing (add/remove/move zoom segments on the timeline)
-- Cursor smoothing and enlarged cursor
-- Background blur / backgrounds and padding for window recordings
-- Transcripts + captions (on-device Speech framework)
-- Shareable links (optional self-hosted upload)
 - Drawing/annotation while recording

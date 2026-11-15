@@ -9,9 +9,12 @@ struct InspectorView: View {
 
     var body: some View {
         Form {
-            zoomSection
-            backgroundSection
-            cursorSection
+            // Audio recordings have no picture: only captions and export apply.
+            if !editor.recording.isAudioOnly {
+                zoomSection
+                backgroundSection
+                cursorSection
+            }
             CaptionsSection(editor: editor, captions: captions)
             exportSection
         }
@@ -138,7 +141,8 @@ struct InspectorView: View {
             Button {
                 Task { await library.exportEdited(editor) }
             } label: {
-                Label("Export Video", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
+                Label(editor.recording.isAudioOnly ? "Export Audio" : "Export Video", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!editor.hasEdits || library.isBusy)

@@ -47,6 +47,7 @@ final class LibraryModel: ObservableObject {
     }
 
     func thumbnail(for recording: Recording) async -> NSImage? {
+        guard !recording.isAudioOnly else { return nil }
         if let cached = thumbnails[recording.url] { return cached }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: recording.url))
         generator.appliesPreferredTrackTransform = true
@@ -104,33 +105,42 @@ final class LibraryModel: ObservableObject {
 
         let trim = editor.trim
         let plan = editor.makePlan()
-        let output = library.newRecordingURL(suffix: "(edited)")
+        let isAudio = editor.recording.isAudioOnly
+        let output = library.newRecordingURL(suffix: "(edited)", pathExtension: isAudio ? "m4a" : "mp4")
         let range = trim.isFullRange ? nil : CMTimeRange(
             start: CMTime(seconds: trim.start, preferredTimescale: 600),
             end: CMTime(seconds: trim.end, preferredTimescale: 600)
         )
 
         do {
-            try await RenderPipeline.export(editor.recording.url, plan: plan, timeRange: range, to: output) { progress in
-                Task { @MainActor in
-                    if case .exporting = self.activity { self.activity = .exporting(progress) }
-                }
+            if isAudio {
+                // No picture to render: a straight audio trim.
+                try await MediaProcessor.trim(editor.recording.url, to: output, start: trim.start, end: trim.end)
+            } else {
+                try await renderVideo(editor, plan: plan, range: range, to: output)
             }
-            // Keep clicks/cursor for re-editing when the picture wasn't transformed.
-            if plan.isIdentity, var log = editor.log {
-                log = log.trimmed(start: trim.start, end: trim.end)
-                try? log.write(to: RecordingLibrary.sidecarURL(for: output))
-            }
-            // Speech timing is unaffected by visual edits, so the transcript always carries over.
             if let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: editor.recording.url)) {
                 try? transcript.trimmed(start: trim.start, end: trim.end).write(to: Transcript.sidecarURL(for: output))
+            }
+            // Keep clicks/cursor for re-editing when the picture wasn't transformed.
+            if !isAudio, plan.isIdentity, var log = editor.log {
+                log = log.trimmed(start: trim.start, end: trim.end)
+                try? log.write(to: RecordingLibrary.sidecarURL(for: output))
             }
             reload(selecting: output)
             return selectedRecording
         } catch {
             try? FileManager.default.removeItem(at: output)
-            errorMessage = "Couldn't export the video: \(error.localizedDescription)"
+            errorMessage = "Couldn't export: \(error.localizedDescription)"
             return nil
+        }
+    }
+
+    private func renderVideo(_ editor: EditorModel, plan: RenderPlan, range: CMTimeRange?, to output: URL) async throws {
+        try await RenderPipeline.export(editor.recording.url, plan: plan, timeRange: range, to: output) { progress in
+            Task { @MainActor in
+                if case .exporting = self.activity { self.activity = .exporting(progress) }
+            }
         }
     }
 

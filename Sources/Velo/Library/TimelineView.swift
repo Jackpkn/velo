@@ -4,6 +4,7 @@ import VeloCore
 /// Trim slider plus a lane of zoom segments that can be selected, dragged and resized.
 struct TimelineView: View {
     @ObservedObject var editor: EditorModel
+    var showsZoomLane = true
 
     var body: some View {
         VStack(spacing: 6) {
@@ -12,8 +13,10 @@ struct TimelineView: View {
                 currentTime: editor.currentTime,
                 onScrub: editor.seek(to:)
             )
-            ZoomLane(editor: editor)
-                .padding(.horizontal, TrimSlider.handleWidth)
+            if showsZoomLane {
+                ZoomLane(editor: editor)
+                    .padding(.horizontal, TrimSlider.handleWidth)
+            }
         }
     }
 }

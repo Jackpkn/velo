@@ -15,9 +15,11 @@ final class ScreenRecorder: NSObject {
         self.writer = writer
     }
 
-    func start(filter: SCContentFilter, configuration: SCStreamConfiguration) async throws {
+    func start(filter: SCContentFilter, configuration: SCStreamConfiguration, capturesVideo: Bool = true) async throws {
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: writer.queue)
+        if capturesVideo {
+            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: writer.queue)
+        }
         if configuration.capturesAudio {
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: writer.queue)
         }
