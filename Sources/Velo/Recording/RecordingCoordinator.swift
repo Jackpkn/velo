@@ -109,6 +109,10 @@ final class RecordingCoordinator: ObservableObject {
             self?.store.options.cameraEnabled = false
             self?.refreshCamera()
         }
+        drawing.model.onExitDrawing = { [weak self] in
+            guard let self, self.drawing.model.isDrawingMode else { return }
+            self.toggleDrawing()
+        }
     }
 
     // MARK: - Camera preview
@@ -222,9 +226,10 @@ final class RecordingCoordinator: ObservableObject {
             ) { frame, size in
                 CGPoint(
                     x: min(max(anchor.midX - size.width / 2, frame.minX + 12), frame.maxX - size.width - 12),
-                    y: anchor.maxY + 10
+                    y: min(anchor.maxY + 10, frame.maxY - size.height - 12)
                 )
             }
+            controlBar.panel.orderFrontRegardless()
         } else {
             drawingToolbar.hide()
         }

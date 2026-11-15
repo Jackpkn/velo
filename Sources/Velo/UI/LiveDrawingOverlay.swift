@@ -45,9 +45,9 @@ final class LiveDrawingModel: ObservableObject {
     ]
 
     var currentColor: NSColor { Self.palette[colorIndex].color }
-    fileprivate var onMutate: (() -> Void)?
     fileprivate var onUndo: (() -> Void)?
     fileprivate var onClear: (() -> Void)?
+    var onExitDrawing: (() -> Void)?
 
     func undo() { onUndo?() }
     func clear() { onClear?() }
@@ -80,10 +80,12 @@ final class LiveDrawingController {
 
     func show(on screen: NSScreen?) {
         let frame = (screen ?? NSScreen.main)?.frame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
-        panel.setFrame(frame, display: false)
+        panel.setFrame(frame, display: true)
         canvasView.frame = CGRect(origin: .zero, size: frame.size)
         model.isDrawingMode = false
         panel.ignoresMouseEvents = true
+        canvasView.needsDisplay = true
+        canvasView.displayIfNeeded()
         panel.orderFrontRegardless()
         startFadeLoop()
     }
@@ -91,8 +93,14 @@ final class LiveDrawingController {
     func setDrawingEnabled(_ enabled: Bool) {
         model.isDrawingMode = enabled
         panel.ignoresMouseEvents = !enabled
+        canvasView.needsDisplay = true
+        panel.invalidateCursorRects(for: canvasView)
         if enabled {
             panel.orderFrontRegardless()
+            panel.makeFirstResponder(canvasView)
+            panel.makeKey()
+        } else if panel.isKeyWindow {
+            panel.resignKey()
         }
     }
 
@@ -135,6 +143,29 @@ private final class DrawingCanvasNSView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isOpaque: Bool { false }
+    override var acceptsFirstResponder: Bool { model.isDrawingMode }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if model.isDrawingMode {
+            addCursorRect(bounds, cursor: .crosshair)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard model.isDrawingMode else { super.keyDown(with: event); return }
+        if event.keyCode == 53 { // Escape
+            model.onExitDrawing?()
+            return
+        }
+        if event.modifierFlags.contains(.command),
+           event.charactersIgnoringModifiers?.lowercased() == "z" {
+            undo()
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard model.isDrawingMode else { super.mouseDown(with: event); return }
@@ -208,6 +239,21 @@ private final class DrawingCanvasNSView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.clear(bounds)
+
+        if model.isDrawingMode {
+            // Paint a near-invisible alpha wash (~2/255) so macOS WindowServer sends
+            // mouse events across the entire screen to this borderless transparent panel,
+            // plus a subtle accent frame so Draw Mode is immediately obvious.
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.008).cgColor)
+            ctx.fill(bounds)
+
+            ctx.saveGState()
+            ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor)
+            ctx.setLineWidth(3)
+            ctx.stroke(bounds.insetBy(dx: 1.5, dy: 1.5))
+            ctx.restoreGState()
+        }
+
         let now = Date()
 
         for stroke in strokes {
@@ -306,13 +352,18 @@ struct DrawingToolbarView: View {
 
             HStack(spacing: 5) {
                 ForEach(Array(LiveDrawingModel.palette.enumerated()), id: \.offset) { idx, entry in
-                    Circle()
-                        .fill(Color(nsColor: entry.color))
-                        .frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(model.colorIndex == idx ? Color.white : .black.opacity(0.25),
-                                                      lineWidth: model.colorIndex == idx ? 2 : 1))
-                        .onTapGesture { model.colorIndex = idx }
-                        .help(entry.name)
+                    Button {
+                        model.colorIndex = idx
+                    } label: {
+                        Circle()
+                            .fill(Color(nsColor: entry.color))
+                            .frame(width: 14, height: 14)
+                            .overlay(Circle().strokeBorder(model.colorIndex == idx ? Color.white : .black.opacity(0.25),
+                                                          lineWidth: model.colorIndex == idx ? 2 : 1))
+                            .padding(2)
+                            .contentShape(Circle())
+                    }
+                    .help(entry.name)
                 }
             }
 
