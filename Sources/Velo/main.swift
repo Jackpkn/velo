@@ -1,3 +1,11 @@
-// Temporary entry point; replaced by the real app in the next commit.
-import VeloCore
-print(DurationFormatter.string(seconds: 0))
+import AppKit
+
+// Velo is a menu bar app (LSUIElement); windows are opened on demand.
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) {
+        app.run()
+    }
+}

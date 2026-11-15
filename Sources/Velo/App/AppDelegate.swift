@@ -1,0 +1,138 @@
+import AppKit
+import Carbon.HIToolbox
+import Combine
+import SwiftUI
+import VeloCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let store = OptionsStore()
+    private let library = RecordingLibrary()
+    private let catalog = DeviceCatalog()
+    private lazy var coordinator = RecordingCoordinator(store: store, library: library)
+    private lazy var libraryModel = LibraryModel(library: library)
+
+    private var statusBar: StatusBarController?
+    private var recorderWindow: NSWindow?
+    private var libraryWindow: NSWindow?
+    private var hotKeys: [HotKey] = []
+    private var windowObservers: [NSObjectProtocol] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+
+        try? library.prepare()
+        library.removeStaleCaptures()
+
+        coordinator.onWillStartCapture = { [weak self] in
+            self?.recorderWindow?.orderOut(nil)
+            self?.coordinator.setCameraPreview(active: false)
+        }
+        coordinator.onRecordingSaved = { [weak self] recording in
+            self?.showLibrary(selecting: recording.url)
+        }
+
+        statusBar = StatusBarController(
+            coordinator: coordinator,
+            showRecorder: { [weak self] in self?.showRecorder() },
+            showLibrary: { [weak self] in self?.showLibrary() }
+        )
+
+        registerHotKeys()
+        showRecorder()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showRecorder()
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard coordinator.phase.isCapturing else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "A recording is in progress"
+        alert.informativeText = "Stop and save it before quitting?"
+        alert.addButton(withTitle: "Stop & Save")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            coordinator.stopRecording()
+        }
+        return .terminateCancel
+    }
+
+    // MARK: - Hot keys
+
+    private func registerHotKeys() {
+        let modifiers = optionKey | shiftKey
+        if let toggle = HotKey(keyCode: kVK_ANSI_R, modifiers: modifiers, handler: { [weak self] in
+            self?.coordinator.toggleRecording()
+        }) {
+            hotKeys.append(toggle)
+        }
+        if let pause = HotKey(keyCode: kVK_ANSI_P, modifiers: modifiers, handler: { [weak self] in
+            self?.coordinator.togglePause()
+        }) {
+            hotKeys.append(pause)
+        }
+    }
+
+    // MARK: - Windows
+
+    func showRecorder() {
+        guard coordinator.phase.isIdle else { return }
+        let window = recorderWindow ?? makeWindow(
+            title: "New Recording",
+            content: RecorderView(
+                store: store,
+                catalog: catalog,
+                coordinator: coordinator,
+                openLibrary: { [weak self] in self?.showLibrary() }
+            ),
+            style: [.titled, .closable, .miniaturizable],
+            onClose: { [weak self] in self?.coordinator.setCameraPreview(active: false) }
+        )
+        recorderWindow = window
+        catalog.refreshDevices()
+        present(window)
+        coordinator.setCameraPreview(active: true)
+    }
+
+    func showLibrary(selecting url: URL? = nil) {
+        libraryModel.reload(selecting: url)
+        let window = libraryWindow ?? makeWindow(
+            title: "Velo Library",
+            content: LibraryView(model: libraryModel, newRecording: { [weak self] in self?.showRecorder() }),
+            style: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            onClose: nil
+        )
+        window.setFrameAutosaveName("VeloLibrary")
+        libraryWindow = window
+        present(window)
+    }
+
+    private func present(_ window: NSWindow) {
+        if !window.isVisible { window.center() }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindow<Content: View>(
+        title: String,
+        content: Content,
+        style: NSWindow.StyleMask,
+        onClose: (() -> Void)?
+    ) -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
+        window.title = title
+        window.styleMask = style
+        window.isReleasedWhenClosed = false
+        if let onClose {
+            windowObservers.append(NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { onClose() }
+            })
+        }
+        return window
+    }
+}
