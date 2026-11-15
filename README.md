@@ -1,0 +1,82 @@
+# Velo
+
+A fast, native screen recorder for macOS. It does what Loom does, but runs entirely on your Mac: no account, no subscription, no uploads.
+
+- **Screen, window or area** capture via ScreenCaptureKit, with hardware H.264/HEVC encoding
+- **Camera bubble** you can drag, resize (double-click) and hide (right-click). It appears in the video exactly as you see it
+- **Mic + system audio**, mixed into a single track that plays correctly everywhere
+- **Floating control bar** with timer, pause/resume, stop and discard. It is never recorded
+- **3-2-1 countdown**, **global hotkeys** (no Accessibility permission needed)
+- **Library** with instant playback, **frame-accurate trim**, one-click **Copy Video** (paste into Slack, Mail…), reveal and delete
+- **Click tracking:** every recording gets a `.velo.json` sidecar with normalized click positions and timestamps, the groundwork for auto-zoom
+
+| Shortcut | Action |
+|---|---|
+| ⌥⇧R | Start / stop recording (cancels during countdown) |
+| ⌥⇧P | Pause / resume |
+
+Recordings are saved to `~/Movies/Velo`.
+
+## Requirements
+
+- macOS 15 or later (Apple Silicon or Intel)
+- Swift 6 toolchain: full Xcode **or** just the Command Line Tools (`xcode-select --install`)
+
+No third-party dependencies, only Apple frameworks.
+
+## Build & run
+
+```sh
+scripts/build-app.sh            # → build/Velo.app
+open build/Velo.app
+
+scripts/build-app.sh --install  # also copies to /Applications
+scripts/test.sh                 # unit tests (swift-testing)
+```
+
+On first use macOS asks for **Screen & System Audio Recording**, **Camera** and **Microphone** access. After you grant Screen Recording, quit and reopen Velo.
+
+> **Rebuilding and permissions:** builds are ad-hoc signed by default, and macOS ties permissions to the signature, so it may ask again after a rebuild. For a stable identity, create a self-signed code-signing certificate in Keychain Access (Certificate Assistant → Create a Certificate → type *Code Signing*) and build with `VELO_SIGN_IDENTITY="<cert name>" scripts/build-app.sh`.
+
+## Architecture
+
+```
+Sources/
+  VeloCore/            Pure domain logic, no UI. Fully unit tested.
+    RecordingTimeline    host-clock → file-time mapping, pause removal
+    RecordingOptions     persisted preferences, encoder sizing
+    InteractionLog       click sidecar format + mapping
+    RecordingLibrary     on-disk layout, naming, listing, trash
+    TrimRange            trim handle constraints, duration formatting
+  Velo/
+    App/                 entry point, AppDelegate, menu bar
+    Recording/           RecordingCoordinator, the state machine that orchestrates everything
+    Capture/             SCStream → CaptureWriter (realtime) → MediaProcessor (finalize/trim)
+    Camera/              AVCaptureSession + circular bubble window
+    Interaction/         global click monitor
+    Library/             library window, player, trim slider
+    UI/                  recorder window, control bar, countdown, area selector
+    Support/             permissions, devices, hotkeys, overlay panels
+```
+
+**Recording pipeline**
+
+```
+SCStream ──screen──▶ CaptureWriter ──(.mov, separate system/mic tracks)──▶ MediaProcessor ──▶ final .mp4
+        ──audio───▶     │ pause-aware retiming via RecordingTimeline          video passthrough,
+        ──mic─────▶     │                                                     audio mixdown → AAC
+ClickMonitor ───────────┴──── same timeline ──▶ .velo.json sidecar
+```
+
+Design choices:
+- **The camera bubble is a real window** that ScreenCaptureKit records, so there is no compositing step and what you see is what you get. Velo's own controls are excluded from the capture filter.
+- **Realtime path stays minimal.** Audio sources go to separate tracks while recording; mixing happens in a fast offline pass (video is copied, not re-encoded).
+- **One clock.** Writer, timer and click log all use `RecordingTimeline`, so pauses never desync anything.
+
+## Roadmap
+
+- Auto-zoom on clicks (Screen Studio-style) using the existing click sidecar
+- Background blur / backgrounds and padding for window recordings
+- Transcripts + captions (on-device Speech framework)
+- Shareable links (optional self-hosted upload)
+- Drawing/annotation while recording
