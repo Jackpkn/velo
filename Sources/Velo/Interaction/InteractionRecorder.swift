@@ -11,6 +11,8 @@ import VeloCore
 final class InteractionRecorder {
     private(set) var clicks: [RawInteraction] = []
     private(set) var cursor: [RawCursorSample] = []
+    private let contextTracker = AgentContextTracker()
+    var contexts: [RawContextSample] { contextTracker.samples }
 
     private var monitors: [Any] = []
     private var timer: Timer?
@@ -24,6 +26,7 @@ final class InteractionRecorder {
         clicks.removeAll()
         cursor.removeAll()
         lastLocation = nil
+        contextTracker.start()
 
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
@@ -52,6 +55,7 @@ final class InteractionRecorder {
         monitors.removeAll()
         timer?.invalidate()
         timer = nil
+        contextTracker.stop()
     }
 
     private var currentLocation: CGPoint {
@@ -80,5 +84,6 @@ final class InteractionRecorder {
             location: location,
             kind: event.type == .rightMouseDown ? .rightClick : .leftClick
         ))
+        contextTracker.captureNow(at: time)
     }
 }

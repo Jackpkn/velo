@@ -7,7 +7,8 @@ let package = Package(
         .macOS(.v15)
     ],
     products: [
-        .executable(name: "Velo", targets: ["Velo"])
+        .executable(name: "Velo", targets: ["Velo"]),
+        .executable(name: "velo-mcp", targets: ["VeloMCP"]),
     ],
     targets: [
         // Pure, UI-free domain logic. Everything here is unit tested.
@@ -18,6 +19,12 @@ let package = Package(
         // The macOS app: capture pipeline, camera, windows and SwiftUI views.
         .executableTarget(
             name: "Velo",
+            dependencies: ["VeloCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        // Stdio Model Context Protocol server exposing Velo's library to AI agents.
+        .executableTarget(
+            name: "VeloMCP",
             dependencies: ["VeloCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

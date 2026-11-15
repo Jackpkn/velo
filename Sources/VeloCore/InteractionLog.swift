@@ -39,13 +39,43 @@ public struct CursorSample: Codable, Equatable, Sendable {
     }
 }
 
+/// Active application / window / browser URL observed at an instant in output-file time.
+public struct ContextSample: Codable, Equatable, Sendable {
+    public var time: Double
+    public var appName: String
+    public var bundleID: String?
+    public var windowTitle: String?
+    public var url: String?
+
+    public init(
+        time: Double,
+        appName: String,
+        bundleID: String? = nil,
+        windowTitle: String? = nil,
+        url: String? = nil
+    ) {
+        self.time = time
+        self.appName = appName
+        self.bundleID = bundleID
+        self.windowTitle = windowTitle
+        self.url = url
+    }
+
+    /// Compares the metadata fields ignoring timestamp, used to drop duplicate transitions.
+    public func sameDestination(as other: ContextSample) -> Bool {
+        appName == other.appName && bundleID == other.bundleID
+            && windowTitle == other.windowTitle && url == other.url
+    }
+}
+
 /// Sidecar document stored next to every recording (`<name>.velo.json`).
 ///
 /// Version history:
 ///  1. clicks only
 ///  2. adds the cursor path and whether the system cursor was hidden during capture
+///  3. adds the active app / window title / URL context timeline for AI agent prompts
 public struct InteractionLog: Codable, Equatable, Sendable {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public var version: Int
     /// Size of the captured region in points.
@@ -57,13 +87,15 @@ public struct InteractionLog: Codable, Equatable, Sendable {
     /// True when the recording was made without the system cursor, so the editor
     /// should draw one (otherwise the video would have no pointer at all).
     public var systemCursorHidden: Bool
+    public var contextTimeline: [ContextSample]
 
     public init(
         captureSize: CGSize,
         duration: Double,
         events: [InteractionEvent],
         cursor: [CursorSample] = [],
-        systemCursorHidden: Bool = false
+        systemCursorHidden: Bool = false,
+        contextTimeline: [ContextSample] = []
     ) {
         self.version = Self.currentVersion
         self.captureWidth = Double(captureSize.width)
@@ -72,6 +104,7 @@ public struct InteractionLog: Codable, Equatable, Sendable {
         self.events = events
         self.cursor = cursor
         self.systemCursorHidden = systemCursorHidden
+        self.contextTimeline = contextTimeline
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,6 +116,7 @@ public struct InteractionLog: Codable, Equatable, Sendable {
         events = try c.decodeIfPresent([InteractionEvent].self, forKey: .events) ?? []
         cursor = try c.decodeIfPresent([CursorSample].self, forKey: .cursor) ?? []
         systemCursorHidden = try c.decodeIfPresent(Bool.self, forKey: .systemCursorHidden) ?? false
+        contextTimeline = try c.decodeIfPresent([ContextSample].self, forKey: .contextTimeline) ?? []
     }
 
     /// Re-bases the log onto a trimmed clip spanning `start...end` of the original.
@@ -95,6 +129,20 @@ public struct InteractionLog: Codable, Equatable, Sendable {
         copy.cursor = cursor
             .filter { $0.time >= start && $0.time <= end }
             .map { var s = $0; s.time -= start; return s }
+
+        var rebasedContexts: [ContextSample] = []
+        if var activeAtStart = contextTimeline.last(where: { $0.time <= start }) {
+            activeAtStart.time = 0
+            rebasedContexts.append(activeAtStart)
+        }
+        for context in contextTimeline where context.time > start && context.time <= end {
+            var shifted = context
+            shifted.time -= start
+            if rebasedContexts.last?.sameDestination(as: shifted) != true {
+                rebasedContexts.append(shifted)
+            }
+        }
+        copy.contextTimeline = rebasedContexts
         return copy
     }
 
@@ -134,6 +182,29 @@ public struct RawCursorSample: Equatable {
     }
 }
 
+/// An active app / window / URL observation before timeline mapping.
+public struct RawContextSample: Equatable {
+    public var hostTime: CMTime
+    public var appName: String
+    public var bundleID: String?
+    public var windowTitle: String?
+    public var url: String?
+
+    public init(
+        hostTime: CMTime,
+        appName: String,
+        bundleID: String? = nil,
+        windowTitle: String? = nil,
+        url: String? = nil
+    ) {
+        self.hostTime = hostTime
+        self.appName = appName
+        self.bundleID = bundleID
+        self.windowTitle = windowTitle
+        self.url = url
+    }
+}
+
 public enum InteractionMapper {
     /// Converts raw observations into a log on the file's timeline. Clicks outside
     /// the captured region are dropped; cursor samples are kept (positions outside
@@ -141,6 +212,7 @@ public enum InteractionMapper {
     public static func makeLog(
         from raw: [RawInteraction],
         cursor rawCursor: [RawCursorSample] = [],
+        contexts rawContexts: [RawContextSample] = [],
         timeline: RecordingTimeline,
         captureRect: CGRect,
         duration: Double,
@@ -173,12 +245,28 @@ public enum InteractionMapper {
             return CursorSample(time: time.seconds, x: x, y: y)
         }
 
+        var contexts: [ContextSample] = []
+        for rawContext in rawContexts {
+            guard let time = timeline.outputTime(for: rawContext.hostTime) else { continue }
+            let sample = ContextSample(
+                time: time.seconds,
+                appName: rawContext.appName,
+                bundleID: rawContext.bundleID,
+                windowTitle: rawContext.windowTitle,
+                url: rawContext.url
+            )
+            if contexts.last?.sameDestination(as: sample) != true {
+                contexts.append(sample)
+            }
+        }
+
         return InteractionLog(
             captureSize: captureRect.size,
             duration: duration,
             events: events,
             cursor: cursor,
-            systemCursorHidden: systemCursorHidden
+            systemCursorHidden: systemCursorHidden,
+            contextTimeline: contexts
         )
     }
 }

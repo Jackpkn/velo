@@ -23,6 +23,7 @@ done
 
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$PWD/.build/module-cache}"
 swift build -c "$CONFIG" --disable-sandbox --product Velo
+swift build -c "$CONFIG" --disable-sandbox --product velo-mcp
 
 BIN_DIR="$(swift build -c "$CONFIG" --disable-sandbox --show-bin-path)"
 APP="build/Velo.app"
@@ -30,6 +31,7 @@ APP="build/Velo.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Velo" "$APP/Contents/MacOS/Velo"
+cp "$BIN_DIR/velo-mcp" "$APP/Contents/MacOS/velo-mcp"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 IDENTITY="${VELO_SIGN_IDENTITY:-}"
