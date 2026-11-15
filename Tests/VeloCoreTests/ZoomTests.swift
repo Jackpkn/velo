@@ -97,10 +97,10 @@ struct ZoomTimelineTests {
 
 @Suite("Zoom rendering", .serialized)
 struct ZoomRendererTests {
-    private func time(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 600) }
+    func time(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 600) }
 
     /// 2s clip whose top half is white and bottom half is black.
-    private func makeSplitClip() async throws -> URL {
+    func makeSplitClip() async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("velo-split-\(UUID().uuidString).mov")
         let queue = DispatchQueue(label: "test.split")
         let writer = try CaptureWriter(
@@ -115,7 +115,7 @@ struct ZoomRendererTests {
         return url
     }
 
-    private func luma(of url: URL, at seconds: Double, x: Double, y: Double) async throws -> Int {
+    func luma(of url: URL, at seconds: Double, x: Double, y: Double) async throws -> Int {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -148,7 +148,9 @@ struct ZoomRendererTests {
         settings.transition = 0.5
         let timeline = ZoomTimeline(log: log, settings: settings)
 
-        try await ZoomRenderer.export(source, timeline: timeline, to: output)
+        var plan = RenderPlan()
+        plan.zoom = timeline
+        try await RenderPipeline.export(source, plan: plan, to: output)
 
         let asset = AVURLAsset(url: output)
         let duration = try await asset.load(.duration).seconds

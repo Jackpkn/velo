@@ -68,7 +68,9 @@ final class PlayerModel: ObservableObject {
             return
         }
         zoomTask = Task {
-            guard let composition = try? await ZoomRenderer.videoComposition(for: item.asset, timeline: timeline),
+            var plan = RenderPlan()
+            plan.zoom = timeline
+            guard let composition = try? await RenderPipeline.videoComposition(for: item.asset, plan: plan),
                   !Task.isCancelled else { return }
             item.videoComposition = composition
         }

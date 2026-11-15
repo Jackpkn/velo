@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Tunables for automatic zoom.
-public struct ZoomSettings: Equatable, Sendable {
+public struct ZoomSettings: Codable, Equatable, Sendable {
     /// Magnification while zoomed in.
     public var scale: Double = 2.0
     /// Duration of the zoom-in / zoom-out animation.
@@ -51,11 +51,17 @@ public struct ZoomState: Equatable, Sendable {
 }
 
 /// One continuous zoom: ease in, follow clicks, ease out.
-public struct ZoomSegment: Equatable, Sendable {
-    public struct Focus: Equatable, Sendable {
+public struct ZoomSegment: Codable, Equatable, Sendable {
+    public struct Focus: Codable, Equatable, Sendable {
         public var time: Double
         public var x: Double
         public var y: Double
+
+        public init(time: Double, x: Double, y: Double) {
+            self.time = time
+            self.x = x
+            self.y = y
+        }
     }
 
     public var zoomInStart: Double
@@ -64,6 +70,19 @@ public struct ZoomSegment: Equatable, Sendable {
     public var zoomOutEnd: Double
     /// Click targets, chronological. The camera arrives at each one by its time.
     public var focuses: [Focus]
+
+    public init(zoomInStart: Double, zoomInEnd: Double, zoomOutStart: Double, zoomOutEnd: Double, focuses: [Focus]) {
+        self.zoomInStart = zoomInStart
+        self.zoomInEnd = zoomInEnd
+        self.zoomOutStart = zoomOutStart
+        self.zoomOutEnd = zoomOutEnd
+        self.focuses = focuses
+    }
+
+    /// Outer bounds: from the moment zoom-in begins until zoom-out completes.
+    public var start: Double { zoomInStart }
+    public var end: Double { zoomOutEnd }
+    public var length: Double { zoomOutEnd - zoomInStart }
 
     public func contains(_ time: Double) -> Bool {
         time >= zoomInStart && time <= zoomOutEnd

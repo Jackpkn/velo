@@ -96,8 +96,8 @@ final class LibraryModel: ObservableObject {
                 log = log?.trimmed(start: range.start, end: range.end)
             }
             if let zoom {
-                guard let log else { throw ZoomRenderer.RenderError.cannotExport }
-                try await ZoomRenderer.export(source, timeline: ZoomTimeline(log: log, settings: zoom), to: output)
+                guard let log else { throw RenderPipeline.RenderError.cannotExport }
+                var plan = RenderPlan(); plan.zoom = ZoomTimeline(log: log, settings: zoom); try await RenderPipeline.export(source, plan: plan, to: output)
             }
             // A zoomed video's clicks no longer line up with the frame, so only plain trims keep a sidecar.
             if zoom == nil, let log {
