@@ -65,6 +65,7 @@ public struct ObjectKeyBuilder: Sendable {
         case "webm": return "video/webm"
         case "gif": return "image/gif"
         case "m4a": return "audio/mp4"
+        case "html": return "text/html; charset=utf-8"
         default: return "video/mp4"
         }
     }

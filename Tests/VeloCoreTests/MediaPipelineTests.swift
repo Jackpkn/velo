@@ -234,4 +234,62 @@ struct AudioOnlyRecordingTests {
         #expect(!options.hideNotifications)
         #expect(try JSONDecoder().decode(RecordingOptions.self, from: Data(#"{"mode":"camera"}"#.utf8)).mode == .camera)
     }
+
+    @Test func stitchesVideoClipsAndSidecars() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("velo-stitch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let clip1 = dir.appendingPathComponent("clip1.mp4")
+        let clip2 = dir.appendingPathComponent("clip2.mp4")
+        let stitched = dir.appendingPathComponent("combined.mp4")
+
+        try await makeMiniClip(to: clip1, seconds: 1.2)
+        try await makeMiniClip(to: clip2, seconds: 1.2)
+
+        try InteractionLog(
+            captureSize: CGSize(width: 320, height: 240), duration: 1.2,
+            events: [InteractionEvent(time: 0.3, x: 0.2, y: 0.2, kind: .leftClick)]
+        ).write(to: RecordingLibrary.sidecarURL(for: clip1))
+
+        try InteractionLog(
+            captureSize: CGSize(width: 320, height: 240), duration: 1.2,
+            events: [InteractionEvent(time: 0.5, x: 0.8, y: 0.8, kind: .leftClick)]
+        ).write(to: RecordingLibrary.sidecarURL(for: clip2))
+
+        let durations = try await MediaProcessor.stitch([clip1, clip2], to: stitched)
+        MediaProcessor.stitchSidecars(for: [clip1, clip2], durations: durations, to: stitched)
+
+        let total = try await AVURLAsset(url: stitched).load(.duration).seconds
+        #expect(abs(total - 2.4) < 0.25)
+
+        let mergedLog = try InteractionLog.read(from: RecordingLibrary.sidecarURL(for: stitched))
+        #expect(mergedLog.events.count == 2)
+        #expect(abs(mergedLog.events[1].time - (durations[0] + 0.5)) < 0.01)
+    }
+
+    private func makeMiniClip(to output: URL, seconds: Double) async throws {
+        let capture = output.deletingPathExtension().appendingPathExtension("mov")
+        defer { try? FileManager.default.removeItem(at: capture) }
+        let queue = DispatchQueue(label: "test.stitch")
+        let writer = try CaptureWriter(
+            configuration: .init(outputURL: capture, width: 320, height: 240, frameRate: 30, codec: .h264, audioSources: [.microphone]),
+            queue: queue
+        )
+        let frames = Int((seconds * 30).rounded())
+        var nextAudio = 200.0
+        for f in 0..<frames {
+            let t = 200.0 + Double(f) / 30.0
+            let pts = CMTime(seconds: t, preferredTimescale: 48_000)
+            queue.sync { writer.appendVideo(Synth.video(pts: pts)) }
+            while nextAudio < t + 1.0 / 30 {
+                let aPts = CMTime(seconds: nextAudio, preferredTimescale: 48_000)
+                queue.sync { writer.appendAudio(Synth.audio(pts: aPts), from: .microphone) }
+                nextAudio += 1024.0 / 48_000
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        _ = try await writer.finish(at: CMTime(seconds: 200 + seconds, preferredTimescale: 48_000))
+        try await MediaProcessor.finalize(capture: capture, to: output)
+    }
 }

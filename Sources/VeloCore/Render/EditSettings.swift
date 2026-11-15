@@ -72,6 +72,10 @@ public struct BackdropStyle: Codable, Equatable, Sendable {
 
     public var enabled = false
     public var presetID = "sunset"
+    /// Optional path to a user-chosen background image file; overrides `presetID` when set.
+    public var customImagePath: String?
+    /// Gaussian blur radius applied to custom background images (0 = sharp).
+    public var customImageBlur: Double = 0
     /// Inset of the video on each side, as a fraction of the frame (0...0.25).
     public var padding = 0.08
     /// Corner radius as a fraction of the video's shorter side (0...0.1).
@@ -80,12 +84,100 @@ public struct BackdropStyle: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public init(from decoder: Decoder) throws {
+        let d = BackdropStyle()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        presetID = try c.decodeIfPresent(String.self, forKey: .presetID) ?? d.presetID
+        customImagePath = try c.decodeIfPresent(String.self, forKey: .customImagePath)
+        customImageBlur = try c.decodeIfPresent(Double.self, forKey: .customImageBlur) ?? d.customImageBlur
+        padding = try c.decodeIfPresent(Double.self, forKey: .padding) ?? d.padding
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? d.cornerRadius
+        shadow = try c.decodeIfPresent(Bool.self, forKey: .shadow) ?? d.shadow
+    }
+
     public var preset: Preset {
         Self.presets.first { $0.id == presetID } ?? Self.presets[0]
     }
 
     /// Whether this style changes the picture at all.
     public var isVisible: Bool { enabled && (padding > 0.001 || cornerRadius > 0.001) }
+}
+
+/// Non-destructive visual overlay placed in normalized video space (0...1, top-left origin).
+public struct AnnotationOverlay: Codable, Equatable, Identifiable, Sendable {
+    public enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
+        case box
+        case arrow
+        case text
+        case blur
+
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .box: "Box"
+            case .arrow: "Arrow"
+            case .text: "Text"
+            case .blur: "Blur"
+            }
+        }
+        public var symbolName: String {
+            switch self {
+            case .box: "rectangle"
+            case .arrow: "arrow.up.right"
+            case .text: "textformat"
+            case .blur: "eye.slash"
+            }
+        }
+    }
+
+    public var id: UUID
+    public var kind: Kind
+    /// Active window in source-video seconds.
+    public var start: Double
+    public var end: Double
+    /// For `.box`/`.blur`: top-left x/y. For `.text`: badge center x/y. For `.arrow`: tail x/y.
+    public var x: Double
+    public var y: Double
+    /// For `.box`/`.blur`: box width/height. For `.arrow`: tip (endX, endY). Unused for `.text`.
+    public var width: Double
+    public var height: Double
+    public var text: String
+    public var color: RGBAColor
+    public var strokeScale: Double
+    public var fontScale: Double
+
+    public init(
+        id: UUID = UUID(),
+        kind: Kind,
+        start: Double,
+        end: Double,
+        x: Double,
+        y: Double,
+        width: Double = 0.25,
+        height: Double = 0.18,
+        text: String = "Note",
+        color: RGBAColor = RGBAColor(red: 1.0, green: 0.23, blue: 0.19),
+        strokeScale: Double = 1.0,
+        fontScale: Double = 0.036
+    ) {
+        self.id = id
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.text = text
+        self.color = color
+        self.strokeScale = strokeScale
+        self.fontScale = fontScale
+    }
+
+    public func isActive(at time: Double) -> Bool {
+        time >= start && time <= end
+    }
 }
 
 /// How the pointer is drawn in edited exports.
@@ -126,6 +218,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
     public var background = BackdropStyle()
     public var cursor = CursorStyle()
     public var captions = CaptionStyle()
+    public var annotations: [AnnotationOverlay] = []
 
     public init() {}
 
@@ -147,6 +240,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         background = try c.decodeIfPresent(BackdropStyle.self, forKey: .background) ?? d.background
         cursor = try c.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? d.cursor
         captions = try c.decodeIfPresent(CaptionStyle.self, forKey: .captions) ?? d.captions
+        annotations = try c.decodeIfPresent([AnnotationOverlay].self, forKey: .annotations) ?? d.annotations
     }
 
     public static func sidecarURL(for videoURL: URL) -> URL {

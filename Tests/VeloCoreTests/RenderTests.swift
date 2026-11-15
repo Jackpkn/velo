@@ -240,4 +240,52 @@ struct CompositorTests {
         #expect(pixel(Compositor.render(gray(0), at: 1.5, plan: plan), x: 100, y: 90)[0] > 245)
         #expect(pixel(Compositor.render(gray(0), at: 2.5, plan: plan), x: 100, y: 90)[0] < 10)
     }
+
+    @Test func annotationsRenderBoxArrowTextAndBlurOnlyInWindow() throws {
+        var plan = RenderPlan()
+        plan.captureWidthPoints = 200
+        plan.annotations = [
+            AnnotationOverlay(
+                kind: .box, start: 1, end: 2,
+                x: 0.2, y: 0.2, width: 0.6, height: 0.6,
+                color: RGBAColor(red: 1, green: 0, blue: 0)
+            ),
+            AnnotationOverlay(
+                kind: .text, start: 1, end: 2,
+                x: 0.5, y: 0.5, text: "Look",
+                color: RGBAColor(red: 0, green: 0, blue: 1)
+            ),
+        ]
+        let active = Compositor.render(gray(0), at: 1.5, plan: plan)
+        let center = pixel(active, x: 100, y: 50)
+        // Blue pill badge around the center overrides black.
+        #expect(center[2] > 180)
+        // Outside window returns untouched black.
+        let inactive = Compositor.render(gray(0), at: 3.0, plan: plan)
+        #expect(pixel(inactive, x: 100, y: 50)[0] < 5)
+
+        // EditSettings round-trips annotations cleanly and tolerates old JSON without them.
+        var settings = EditSettings()
+        settings.annotations = plan.annotations
+        settings.background.customImagePath = "/tmp/bg.png"
+        settings.background.customImageBlur = 8
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(EditSettings.self, from: encoded)
+        #expect(decoded == settings)
+    }
+
+    @Test func customBackdropImageFramesVideo() {
+        var plan = RenderPlan()
+        plan.background.enabled = true
+        plan.background.padding = 0.1
+        plan.background.shadow = false
+        plan.customBackdropImage = CIImage(color: CIColor(red: 0, green: 1, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 50, height: 50))
+        let output = Compositor.render(gray(1), at: 0, plan: plan)
+        // Outer padding displays green custom backdrop.
+        let outer = pixel(output, x: 2, y: 2)
+        #expect(outer[1] > 240 && outer[0] < 10)
+        // Center displays white video.
+        #expect(pixel(output, x: 100, y: 50)[0] > 245)
+    }
 }

@@ -35,12 +35,14 @@ public struct CaptionOverlay: @unchecked Sendable {
 public struct RenderPlan: @unchecked Sendable {
     public var zoom: ZoomTimeline?
     public var background = BackdropStyle()
+    public var customBackdropImage: CIImage?
     public var cursorTrack: CursorTrack?
     public var cursorImage: CursorImage?
     public var cursorScale = 1.0
     /// Clicks to highlight; empty disables highlights.
     public var clicks: [InteractionEvent] = []
     public var captions: [CaptionOverlay] = []
+    public var annotations: [AnnotationOverlay] = []
     /// Width of the captured region in points, used to size cursor/pulses like on screen.
     public var captureWidthPoints = 0.0
 
@@ -49,11 +51,11 @@ public struct RenderPlan: @unchecked Sendable {
     /// True when rendering would return the source unchanged (lets export take the fast path).
     public var isIdentity: Bool {
         (zoom?.isEmpty ?? true) && !background.isVisible && clicks.isEmpty && captions.isEmpty
-            && (cursorTrack == nil || cursorImage == nil)
+            && annotations.isEmpty && (cursorTrack == nil || cursorImage == nil)
     }
 }
 
-/// Renders an edited frame: cursor & click pulses → zoom → background frame → captions.
+/// Renders an edited frame: blur redactions → annotations → cursor & click pulses → zoom → background frame → captions.
 public enum Compositor {
     static let pulseDuration = 0.5
 
@@ -67,10 +69,12 @@ public enum Compositor {
         // Pixels per on-screen point, so overlays look as big as they did live.
         let ppp = plan.captureWidthPoints > 0 ? size.width / plan.captureWidthPoints : 2
 
+        content = applyBlurAnnotations(on: content, at: time, plan: plan, frame: frame)
+        content = drawGraphicAnnotations(on: content, at: time, plan: plan, size: size, ppp: ppp)
         content = drawClickPulses(on: content, at: time, plan: plan, size: size, ppp: ppp)
         content = drawCursor(on: content, at: time, plan: plan, size: size, ppp: ppp)
         content = applyZoom(to: content, at: time, plan: plan, frame: frame)
-        var output = applyBackground(to: content, style: plan.background, frame: frame)
+        var output = applyBackground(to: content, style: plan.background, customImage: plan.customBackdropImage, frame: frame)
         output = drawCaptions(on: output, at: time, plan: plan, size: size)
 
         return output
@@ -79,6 +83,54 @@ public enum Compositor {
     }
 
     // MARK: - Stages
+
+    private static func applyBlurAnnotations(
+        on image: CIImage,
+        at time: Double,
+        plan: RenderPlan,
+        frame: CGRect
+    ) -> CIImage {
+        let blurs = plan.annotations.filter { $0.kind == .blur && $0.isActive(at: time) }
+        guard !blurs.isEmpty else { return image }
+
+        var result = image
+        let radius = max(12.0, min(Double(frame.width), Double(frame.height)) * 0.025)
+        for item in blurs {
+            let rect = normalizedRect(x: item.x, y: item.y, width: item.width, height: item.height, in: frame.size)
+                .intersection(frame)
+            guard rect.width >= 2, rect.height >= 2 else { continue }
+            let blurred = result
+                .cropped(to: frame)
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: radius)
+                .cropped(to: rect)
+            result = blurred.composited(over: result)
+        }
+        return result
+    }
+
+    private static func drawGraphicAnnotations(
+        on image: CIImage,
+        at time: Double,
+        plan: RenderPlan,
+        size: CGSize,
+        ppp: CGFloat
+    ) -> CIImage {
+        let graphics = plan.annotations.filter { $0.kind != .blur && $0.isActive(at: time) }
+        guard !graphics.isEmpty,
+              let overlay = AnnotationRenderer.render(graphics, frameSize: size, pixelsPerPoint: ppp)
+        else { return image }
+        return overlay.composited(over: image)
+    }
+
+    private static func normalizedRect(x: Double, y: Double, width: Double, height: Double, in size: CGSize) -> CGRect {
+        let pxWidth = max(0, width) * size.width
+        let pxHeight = max(0, height) * size.height
+        let pxX = x * size.width
+        // Top-left normalized y -> Core Image bottom-left origin.
+        let pxY = (1 - y) * size.height - pxHeight
+        return CGRect(x: pxX, y: pxY, width: pxWidth, height: pxHeight)
+    }
 
     private static func drawClickPulses(on image: CIImage, at time: Double, plan: RenderPlan, size: CGSize, ppp: CGFloat) -> CIImage {
         var result = image
@@ -140,7 +192,12 @@ public enum Compositor {
             .cropped(to: frame)
     }
 
-    private static func applyBackground(to image: CIImage, style: BackdropStyle, frame: CGRect) -> CIImage {
+    private static func applyBackground(
+        to image: CIImage,
+        style: BackdropStyle,
+        customImage: CIImage?,
+        frame: CGRect
+    ) -> CIImage {
         guard style.isVisible else { return image }
         let pad = CGFloat(min(max(style.padding, 0), 0.25))
         let scale = 1 - 2 * pad
@@ -160,7 +217,13 @@ public enum Compositor {
             ])
         } ?? video
 
-        var canvas = backdrop(for: style.preset, frame: frame)
+        var canvas: CIImage
+        if let customImage, customImage.extent.width > 0, customImage.extent.height > 0 {
+            canvas = aspectFillBackdrop(customImage, into: frame, blur: style.customImageBlur)
+        } else {
+            canvas = backdrop(for: style.preset, frame: frame)
+        }
+
         if style.shadow, let shadow = roundedRect(
             inner.offsetBy(dx: 0, dy: -frame.height * 0.012), radius: radius,
             color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.45)
@@ -171,6 +234,22 @@ public enum Compositor {
                 .composited(over: canvas)
         }
         return rounded.composited(over: canvas).cropped(to: frame)
+    }
+
+    private static func aspectFillBackdrop(_ source: CIImage, into frame: CGRect, blur: Double) -> CIImage {
+        let extent = source.extent
+        let scale = max(frame.width / extent.width, frame.height / extent.height)
+        let scaledW = extent.width * scale
+        let scaledH = extent.height * scale
+        let dx = (frame.width - scaledW) / 2 - extent.minX * scale
+        let dy = (frame.height - scaledH) / 2 - extent.minY * scale
+        var image = source
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
+            .transformed(by: CGAffineTransform(translationX: dx, y: dy))
+        if blur > 0.1 {
+            image = image.clampedToExtent().applyingGaussianBlur(sigma: blur)
+        }
+        return image.cropped(to: frame)
     }
 
     private static func drawCaptions(on image: CIImage, at time: Double, plan: RenderPlan, size: CGSize) -> CIImage {
@@ -253,5 +332,118 @@ public enum CaptionRenderer {
         }
 
         return context.makeImage().map { CIImage(cgImage: $0) }
+    }
+}
+
+/// Draws box, arrow, and text callout overlays using CoreGraphics + CoreText (safe off main thread).
+public enum AnnotationRenderer {
+    public static func render(
+        _ annotations: [AnnotationOverlay],
+        frameSize: CGSize,
+        pixelsPerPoint ppp: CGFloat
+    ) -> CIImage? {
+        let width = Int(frameSize.width.rounded())
+        let height = Int(frameSize.height.rounded())
+        guard width > 0, height > 0,
+              let context = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+
+        for item in annotations {
+            switch item.kind {
+            case .box:
+                drawBox(item, in: context, size: frameSize, ppp: ppp)
+            case .arrow:
+                drawArrow(item, in: context, size: frameSize, ppp: ppp)
+            case .text:
+                drawTextBadge(item, in: context, size: frameSize)
+            case .blur:
+                break
+            }
+        }
+        return context.makeImage().map { CIImage(cgImage: $0) }
+    }
+
+    private static func drawBox(_ item: AnnotationOverlay, in ctx: CGContext, size: CGSize, ppp: CGFloat) {
+        let boxW = max(8, CGFloat(item.width) * size.width)
+        let boxH = max(8, CGFloat(item.height) * size.height)
+        let boxX = CGFloat(item.x) * size.width
+        let boxY = (1 - CGFloat(item.y)) * size.height - boxH
+        let rect = CGRect(x: boxX, y: boxY, width: boxW, height: boxH)
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        let lineWidth = max(2, 3.0 * ppp * CGFloat(item.strokeScale))
+        let radius = min(14 * ppp, min(boxW, boxH) * 0.25)
+        ctx.setStrokeColor(item.color.cgColor)
+        ctx.setLineWidth(lineWidth)
+        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        ctx.strokePath()
+    }
+
+    private static func drawArrow(_ item: AnnotationOverlay, in ctx: CGContext, size: CGSize, ppp: CGFloat) {
+        let start = CGPoint(x: CGFloat(item.x) * size.width, y: (1 - CGFloat(item.y)) * size.height)
+        let end = CGPoint(x: CGFloat(item.width) * size.width, y: (1 - CGFloat(item.height)) * size.height)
+        let dx = end.x - start.x, dy = end.y - start.y
+        let length = hypot(dx, dy)
+        guard length > 4 else { return }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        let lineWidth = max(2.5, 3.5 * ppp * CGFloat(item.strokeScale))
+        ctx.setStrokeColor(item.color.cgColor)
+        ctx.setLineWidth(lineWidth)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        ctx.move(to: start)
+        ctx.addLine(to: end)
+        ctx.strokePath()
+
+        let headLength = min(28 * ppp, max(12 * ppp, length * 0.25))
+        let angle = atan2(dy, dx)
+        let spread: CGFloat = .pi / 7
+        let wing1 = CGPoint(x: end.x - headLength * cos(angle - spread), y: end.y - headLength * sin(angle - spread))
+        let wing2 = CGPoint(x: end.x - headLength * cos(angle + spread), y: end.y - headLength * sin(angle + spread))
+        ctx.move(to: wing1)
+        ctx.addLine(to: end)
+        ctx.addLine(to: wing2)
+        ctx.strokePath()
+    }
+
+    private static func drawTextBadge(_ item: AnnotationOverlay, in ctx: CGContext, size: CGSize) {
+        let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+
+        let fontSize = max(14, size.height * CGFloat(item.fontScale))
+        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+        let textWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+
+        let padX = fontSize * 0.55
+        let padY = fontSize * 0.32
+        let pillW = textWidth + padX * 2
+        let pillH = ascent + descent + padY * 2
+        let center = CGPoint(x: CGFloat(item.x) * size.width, y: (1 - CGFloat(item.y)) * size.height)
+        let pill = CGRect(x: center.x - pillW / 2, y: center.y - pillH / 2, width: pillW, height: pillH)
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setFillColor(item.color.cgColor)
+        ctx.addPath(CGPath(roundedRect: pill, cornerWidth: fontSize * 0.35, cornerHeight: fontSize * 0.35, transform: nil))
+        ctx.fillPath()
+
+        let baseline = pill.minY + padY + descent
+        ctx.textPosition = CGPoint(x: pill.minX + padX, y: baseline)
+        CTLineDraw(line, ctx)
     }
 }
