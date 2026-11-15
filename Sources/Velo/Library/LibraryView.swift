@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import SwiftUI
 import VeloCore
 
@@ -106,7 +106,7 @@ private struct RecordingDetailView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            VideoPlayer(player: player.player)
+            PlayerView(player: player.player)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 

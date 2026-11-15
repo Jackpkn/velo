@@ -23,6 +23,7 @@ struct RecorderView: View {
                     Toggle("Camera bubble", isOn: $store.options.cameraEnabled)
                     if store.options.cameraEnabled {
                         devicePicker("Camera", selection: $store.options.cameraID, options: catalog.cameras)
+                        cameraEffectsRow
                     }
                     Toggle("Microphone", isOn: $store.options.microphoneEnabled)
                     if store.options.microphoneEnabled {
@@ -55,6 +56,26 @@ struct RecorderView: View {
         .onChange(of: store.options.cameraID) { coordinator.refreshCamera() }
         .task(id: store.options.mode) {
             if store.options.mode == .window { await catalog.refreshWindows() }
+        }
+    }
+
+    @ViewBuilder
+    private var cameraEffectsRow: some View {
+        LabeledContent("Effects") {
+            HStack(spacing: 6) {
+                if catalog.activeCameraEffects.isEmpty {
+                    Text("None").foregroundStyle(.secondary)
+                } else {
+                    Label(catalog.activeCameraEffects.joined(separator: ", "), systemImage: "bolt.fill")
+                        .foregroundStyle(.orange)
+                        .help("These macOS camera effects run on every frame and use extra CPU and battery.")
+                }
+                Button("Change…", action: catalog.showCameraEffects)
+                    .controlSize(.small)
+            }
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            catalog.refreshCameraEffects() // the system panel has no change notification
         }
     }
 

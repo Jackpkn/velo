@@ -18,7 +18,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeys: [HotKey] = []
     private var windowObservers: [NSObjectProtocol] = []
 
+    private static let showRecorderNotification = Notification.Name("app.velo.Velo.showRecorder")
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single instance: a second launch (e.g. from another copy of the app)
+        // asks the running one to show itself and quits, instead of doubling up
+        // menu bar icons, hotkeys and camera sessions.
+        let bundleID = Bundle.main.bundleIdentifier ?? "app.velo.Velo"
+        if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains(where: { $0 != .current }) {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.showRecorderNotification, object: nil, userInfo: nil, deliverImmediately: true
+            )
+            NSApp.terminate(nil)
+            return
+        }
+        windowObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Self.showRecorderNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showRecorder() }
+        })
+
         NSApp.setActivationPolicy(.accessory)
 
         try? library.prepare()

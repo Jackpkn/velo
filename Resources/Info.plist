@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Velo shows your camera in a bubble that is included in your recordings.</string>
+	<key>NSCameraReactionEffectGesturesEnabledDefault</key>
+	<false/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Velo records your voice along with your screen.</string>
 	<key>NSScreenCaptureUsageDescription</key>

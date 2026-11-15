@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import ScreenCaptureKit
 
 /// Central place for every privacy permission Velo needs.
 enum Permissions {
@@ -11,6 +12,16 @@ enum Permissions {
     }
 
     static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
+
+    /// Authoritative check: ScreenCaptureKit only returns content when access is granted.
+    static func canCaptureScreen() async -> Bool {
+        do {
+            _ = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            return true
+        } catch {
+            return false
+        }
+    }
 
     /// Shows the system prompt the first time; afterwards the user must use System Settings.
     @discardableResult

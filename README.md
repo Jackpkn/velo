@@ -27,16 +27,29 @@ No third-party dependencies, only Apple frameworks.
 ## Build & run
 
 ```sh
-scripts/build-app.sh            # → build/Velo.app
-open build/Velo.app
+scripts/setup-signing.sh                 # once: stable local signing identity
+scripts/build-app.sh --install           # build, sign, copy to /Applications
+open /Applications/Velo.app
 
-scripts/build-app.sh --install  # also copies to /Applications
-scripts/test.sh                 # unit tests (swift-testing)
+scripts/test.sh                          # unit + media pipeline tests
 ```
 
-On first use macOS asks for **Screen & System Audio Recording**, **Camera** and **Microphone** access. After you grant Screen Recording, quit and reopen Velo.
+On first use macOS asks for **Screen & System Audio Recording**, **Camera** and **Microphone** access. After you grant Screen Recording, quit and reopen Velo once.
 
-> **Rebuilding and permissions:** builds are ad-hoc signed by default, and macOS ties permissions to the signature, so it may ask again after a rebuild. For a stable identity, create a self-signed code-signing certificate in Keychain Access (Certificate Assistant → Create a Certificate → type *Code Signing*) and build with `VELO_SIGN_IDENTITY="<cert name>" scripts/build-app.sh`.
+> **Why `setup-signing.sh`?** macOS ties privacy permissions to an app's code signature. Without a stable identity, every rebuild looks like a new app and macOS asks again. The script creates a local self-signed certificate (login keychain, used only to sign Velo) and clears Velo's stale permission entries. Always launch the copy in `/Applications`; Velo also refuses to run twice.
+
+## Performance
+
+Measured on this Mac (Apple Silicon, macOS 27):
+
+| State | CPU | Memory |
+|---|---|---|
+| Idle in menu bar / recorder open, camera off | **0.0%** | **30 MB** |
+| App size on disk | | **1.6 MB** |
+
+- Capture goes ScreenCaptureKit → hardware encoder (VideoToolbox) as IOSurfaces: no pixel copies and no CPU encoding.
+- Stopping a recording only *copies* the video while mixing audio, so it takes seconds and nothing uploads.
+- The camera bubble's cost is dominated by **macOS camera effects** (Portrait blur, Studio Light, etc.), which macOS runs as ML on every frame inside the app. With Portrait on we measured ~40% CPU. The recorder window shows active effects with a **Change…** button, since only the user can toggle them. Gesture reactions are off by default.
 
 ## Architecture
 

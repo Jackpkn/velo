@@ -32,7 +32,7 @@ final class RecordingCoordinator: ObservableObject {
         var errorDescription: String? {
             switch self {
             case .screenRecordingDenied:
-                "Velo needs Screen Recording permission. Enable it in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Velo."
+                "Turn on Velo in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Velo.\n\nIf Velo is already switched on, select it, remove it with the – button, and add it again. An entry left over from an older build no longer matches."
             case .noDisplay:
                 "No display is available to record."
             case .windowUnavailable:
@@ -61,6 +61,7 @@ final class RecordingCoordinator: ObservableObject {
     private var timer: Timer?
     private var session: ActiveSession?
     private var isPreviewingCamera = false
+    private var didRequestScreenAccess = false
 
     private struct ActiveSession {
         var recorder: ScreenRecorder
@@ -174,9 +175,8 @@ final class RecordingCoordinator: ObservableObject {
     // MARK: - Start
 
     private func runStart() async {
-        let options = store.options
         do {
-            try await ensurePermissions(for: options)
+            let options = try await ensurePermissions(for: store.options)
             let target = try await resolveTarget(options: options)
             try Task.checkCancellation()
 
@@ -203,22 +203,30 @@ final class RecordingCoordinator: ObservableObject {
         startTask = nil
     }
 
-    private func ensurePermissions(for options: RecordingOptions) async throws {
-        if !Permissions.hasScreenRecording {
-            Permissions.requestScreenRecording()
-            // ScreenCaptureKit is the source of truth; preflight can lag behind a fresh grant.
-            do {
-                _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            } catch {
-                throw CoordinatorError.screenRecordingDenied
+    /// Verifies permissions and returns the options actually usable for this recording.
+    ///
+    /// ScreenCaptureKit is asked directly because `CGPreflightScreenCaptureAccess`
+    /// can keep reporting "denied" until relaunch after a fresh grant, which used to
+    /// make Velo re-prompt even though access was already given. The system prompt
+    /// is shown at most once per launch.
+    private func ensurePermissions(for requested: RecordingOptions) async throws -> RecordingOptions {
+        guard await Permissions.canCaptureScreen() else {
+            if !didRequestScreenAccess {
+                didRequestScreenAccess = true
+                Permissions.requestScreenRecording()
             }
+            throw CoordinatorError.screenRecordingDenied
         }
-        if options.microphoneEnabled {
-            _ = await Permissions.requestAccess(for: .audio)
+
+        var options = requested
+        // A missing mic/camera grant shouldn't block recording; just leave that source out.
+        if options.microphoneEnabled, !(await Permissions.requestAccess(for: .audio)) {
+            options.microphoneEnabled = false
         }
-        if options.cameraEnabled {
-            _ = await Permissions.requestAccess(for: .video)
+        if options.cameraEnabled, !(await Permissions.requestAccess(for: .video)) {
+            options.cameraEnabled = false
         }
+        return options
     }
 
     private func resolveTarget(options: RecordingOptions) async throws -> CaptureTarget {

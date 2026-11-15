@@ -14,6 +14,8 @@ final class DeviceCatalog: ObservableObject {
     @Published private(set) var microphones: [Option<String>] = []
     @Published private(set) var displays: [Option<UInt32>] = []
     @Published private(set) var windows: [Option<UInt32>] = []
+    /// macOS camera effects that run ML on every frame (set by the user in Control Center).
+    @Published private(set) var activeCameraEffects: [String] = []
 
     private var observers: [NSObjectProtocol] = []
 
@@ -48,6 +50,22 @@ final class DeviceCatalog: ObservableObject {
             position: .unspecified
         )
         microphones = micSession.devices.map { Option(id: $0.uniqueID, name: $0.localizedName) }
+        refreshCameraEffects()
+    }
+
+    func refreshCameraEffects() {
+        var effects: [String] = []
+        if AVCaptureDevice.isPortraitEffectEnabled { effects.append("Portrait") }
+        if AVCaptureDevice.isStudioLightEnabled { effects.append("Studio Light") }
+        if AVCaptureDevice.isCenterStageEnabled { effects.append("Center Stage") }
+        if AVCaptureDevice.reactionEffectsEnabled { effects.append("Reactions") }
+        if AVCaptureDevice.isBackgroundReplacementEnabled { effects.append("Background") }
+        if effects != activeCameraEffects { activeCameraEffects = effects }
+    }
+
+    /// Opens the system Video Effects panel, the only place these can be changed.
+    func showCameraEffects() {
+        AVCaptureDevice.showSystemUserInterface(.videoEffects)
     }
 
     func refreshDisplays() {
