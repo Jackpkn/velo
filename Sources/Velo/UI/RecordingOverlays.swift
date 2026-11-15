@@ -49,8 +49,10 @@ struct ControlBarView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .background(Color.black.opacity(0.001), in: Capsule())
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+        .contentShape(Capsule())
         .disabled(coordinator.phase == .finishing || coordinator.phase == .starting)
         .fixedSize()
     }

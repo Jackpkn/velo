@@ -28,9 +28,13 @@ final class OverlayPanel: NSPanel {
     var windowID: CGWindowID { CGWindowID(windowNumber) }
 
     func setSwiftUIContent<Content: View>(_ view: Content) {
-        let hosting = NSHostingView(rootView: view)
+        let hosting = FirstMouseHostingView(rootView: view)
         contentView = hosting
     }
+}
+
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 extension NSScreen {

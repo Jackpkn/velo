@@ -113,6 +113,14 @@ final class RecordingCoordinator: ObservableObject {
             guard let self, self.drawing.model.isDrawingMode else { return }
             self.toggleDrawing()
         }
+        drawing.protectedScreenRects = { [weak self] in
+            guard let self else { return [] }
+            var rects: [CGRect] = []
+            if self.controlBar.panel.isVisible { rects.append(self.controlBar.panel.frame) }
+            if self.drawingToolbar.panel.isVisible { rects.append(self.drawingToolbar.panel.frame) }
+            return rects
+        }
+        drawingToolbar.panel.isMovableByWindowBackground = false
     }
 
     // MARK: - Camera preview
@@ -217,6 +225,7 @@ final class RecordingCoordinator: ObservableObject {
         guard canDrawOnScreen else { return }
         let enable = !drawing.model.isDrawingMode
         drawing.setDrawingEnabled(enable)
+        controlBar.panel.isMovableByWindowBackground = !enable
         if enable {
             let anchor = controlBar.panel.frame
             let targetScreen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? .main
@@ -253,6 +262,7 @@ final class RecordingCoordinator: ObservableObject {
             phase = .starting
             canDrawOnScreen = target.recordsScreen
             if target.recordsScreen { drawing.show(on: screen) }
+            controlBar.panel.isMovableByWindowBackground = true
             controlBar.show(
                 ControlBarView(coordinator: self, drawing: drawing.model),
                 on: screen,

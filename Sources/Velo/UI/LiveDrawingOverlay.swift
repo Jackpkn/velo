@@ -61,9 +61,14 @@ final class LiveDrawingController {
     private let panel: OverlayPanel
     private let canvasView: DrawingCanvasNSView
     private var fadeTimer: Timer?
+    private var keyMonitor: Any?
 
     var windowID: CGWindowID { panel.windowID }
     var isVisible: Bool { panel.isVisible }
+    var protectedScreenRects: () -> [CGRect] {
+        get { canvasView.protectedScreenRects }
+        set { canvasView.protectedScreenRects = newValue }
+    }
 
     init() {
         panel = OverlayPanel(size: CGSize(width: 800, height: 600), level: .floating)
@@ -96,20 +101,47 @@ final class LiveDrawingController {
         canvasView.needsDisplay = true
         panel.invalidateCursorRects(for: canvasView)
         if enabled {
+            installKeyMonitor()
             panel.orderFrontRegardless()
             panel.makeFirstResponder(canvasView)
             panel.makeKey()
-        } else if panel.isKeyWindow {
-            panel.resignKey()
+        } else {
+            removeKeyMonitor()
+            if panel.isKeyWindow { panel.resignKey() }
         }
     }
 
     func hide() {
+        removeKeyMonitor()
         stopFadeLoop()
         model.isDrawingMode = false
         panel.ignoresMouseEvents = true
         canvasView.clear()
         panel.orderOut(nil)
+    }
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.model.isDrawingMode else { return event }
+            if event.keyCode == 53 { // Escape
+                self.model.onExitDrawing?()
+                return nil
+            }
+            if event.modifierFlags.contains(.command),
+               event.charactersIgnoringModifiers?.lowercased() == "z" {
+                self.canvasView.undo()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
     }
 
     private func startFadeLoop() {
@@ -131,6 +163,7 @@ private final class DrawingCanvasNSView: NSView {
     private let model: LiveDrawingModel
     private var strokes: [LiveStroke] = []
     private var activeStroke: LiveStroke?
+    var protectedScreenRects: () -> [CGRect] = { [] }
     private static let fadeLifetime: TimeInterval = 3.5
 
     init(model: LiveDrawingModel) {
@@ -169,9 +202,24 @@ private final class DrawingCanvasNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard model.isDrawingMode else { super.mouseDown(with: event); return }
+        if isOverToolbar(event.locationInWindow) { return }
         let p = convert(event.locationInWindow, from: nil)
         activeStroke = LiveStroke(tool: model.tool, color: model.currentColor, points: [p], createdAt: nil)
         needsDisplay = true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if model.isDrawingMode {
+            model.onExitDrawing?()
+        } else {
+            super.rightMouseDown(with: event)
+        }
+    }
+
+    private func isOverToolbar(_ locationInWindow: CGPoint) -> Bool {
+        guard let window else { return false }
+        let screenPoint = window.convertPoint(toScreen: locationInWindow)
+        return protectedScreenRects().contains { $0.insetBy(dx: -6, dy: -6).contains(screenPoint) }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -397,18 +445,23 @@ struct DrawingToolbarView: View {
             .disabled(model.strokeCount == 0)
             .help("Clear all drawings")
 
-            Button("Done", action: onDone)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.white.opacity(0.14), in: Capsule())
-                .help("Exit drawing mode so clicks pass through again")
+            Button(action: onDone) {
+                Label("Cursor", systemImage: "cursorarrow")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor, in: Capsule())
+            }
+            .help("Back to normal cursor (Esc or Right-Click)")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .background(Color.black.opacity(0.001), in: Capsule())
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+        .contentShape(Capsule())
         .fixedSize()
     }
 }
