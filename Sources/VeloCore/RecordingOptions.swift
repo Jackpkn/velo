@@ -5,6 +5,10 @@ public enum CaptureMode: String, Codable, CaseIterable, Identifiable {
     case display
     case window
     case area
+    /// Just the webcam, full frame (no screen).
+    case camera
+    /// Microphone and/or system audio only, saved as .m4a.
+    case audio
 
     public var id: String { rawValue }
 
@@ -13,8 +17,31 @@ public enum CaptureMode: String, Codable, CaseIterable, Identifiable {
         case .display: "Full Screen"
         case .window: "Window"
         case .area: "Area"
+        case .camera: "Camera"
+        case .audio: "Audio"
         }
     }
+
+    public var symbolName: String {
+        switch self {
+        case .display: "display"
+        case .window: "macwindow"
+        case .area: "rectangle.dashed"
+        case .camera: "person.crop.square"
+        case .audio: "waveform"
+        }
+    }
+
+    /// Modes that capture the screen (and so support hiding apps, the camera bubble and click tracking).
+    public var capturesScreen: Bool {
+        switch self {
+        case .display, .window, .area: true
+        case .camera, .audio: false
+        }
+    }
+
+    /// Modes where specific apps can be hidden from the capture.
+    public var supportsHidingApps: Bool { self == .display || self == .area }
 }
 
 public enum VideoCodec: String, Codable, CaseIterable, Identifiable {
@@ -53,6 +80,11 @@ public struct RecordingOptions: Codable, Equatable {
 
     public var systemAudioEnabled = true
 
+    /// Hide while recording (full screen / area only).
+    public var hideDesktopIcons = false
+    public var hideNotifications = true
+    public var hiddenAppBundleIDs: [String] = []
+
     public var countdownSeconds = 3
     public var frameRate = 30
     public var codec: VideoCodec = .h264
@@ -68,7 +100,8 @@ public struct RecordingOptions: Codable, Equatable {
     public init(from decoder: Decoder) throws {
         let defaults = RecordingOptions()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(CaptureMode.self, forKey: .mode) ?? defaults.mode
+        // An unknown mode (from a newer build) falls back to the default instead of failing.
+        mode = (try? c.decodeIfPresent(CaptureMode.self, forKey: .mode)) ?? defaults.mode
         displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
         windowID = try c.decodeIfPresent(UInt32.self, forKey: .windowID)
         cameraEnabled = try c.decodeIfPresent(Bool.self, forKey: .cameraEnabled) ?? defaults.cameraEnabled
@@ -76,6 +109,9 @@ public struct RecordingOptions: Codable, Equatable {
         microphoneEnabled = try c.decodeIfPresent(Bool.self, forKey: .microphoneEnabled) ?? defaults.microphoneEnabled
         microphoneID = try c.decodeIfPresent(String.self, forKey: .microphoneID)
         systemAudioEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemAudioEnabled) ?? defaults.systemAudioEnabled
+        hideDesktopIcons = try c.decodeIfPresent(Bool.self, forKey: .hideDesktopIcons) ?? defaults.hideDesktopIcons
+        hideNotifications = try c.decodeIfPresent(Bool.self, forKey: .hideNotifications) ?? defaults.hideNotifications
+        hiddenAppBundleIDs = try c.decodeIfPresent([String].self, forKey: .hiddenAppBundleIDs) ?? defaults.hiddenAppBundleIDs
         countdownSeconds = try c.decodeIfPresent(Int.self, forKey: .countdownSeconds) ?? defaults.countdownSeconds
         frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? defaults.frameRate
         codec = try c.decodeIfPresent(VideoCodec.self, forKey: .codec) ?? defaults.codec

@@ -171,3 +171,67 @@ enum Synth {
         return sample!
     }
 }
+
+@Suite("Audio-only recording", .serialized)
+struct AudioOnlyRecordingTests {
+    private func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 48_000) }
+
+    @Test func recordsFinalizesAndTrimsAudioOnly() async throws {
+        let capture = FileManager.default.temporaryDirectory.appendingPathComponent("velo-audio-\(UUID().uuidString).mov")
+        let final = capture.deletingPathExtension().appendingPathExtension("m4a")
+        let trimmed = FileManager.default.temporaryDirectory.appendingPathComponent("velo-audio-trim-\(UUID().uuidString).m4a")
+        defer { [capture, final, trimmed].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let queue = DispatchQueue(label: "test.audio")
+        let writer = try CaptureWriter(
+            configuration: .audioOnly(outputURL: capture, audioSources: [.system, .microphone]),
+            queue: queue
+        )
+        // 2 s of audio starting at an arbitrary host time; the clock starts at the first sample.
+        var t = 500.0
+        while t < 502 {
+            let pts = time(t)
+            queue.sync {
+                writer.appendAudio(Synth.audio(pts: pts), from: .system)
+                writer.appendAudio(Synth.audio(pts: pts), from: .microphone)
+            }
+            t += 1024.0 / 48_000
+        }
+        let timeline = try await writer.finish(at: time(502))
+        #expect(timeline.origin == time(500))
+
+        try await MediaProcessor.finalize(capture: capture, to: final)
+        let asset = AVURLAsset(url: final)
+        #expect(try await asset.loadTracks(withMediaType: .video).isEmpty)
+        #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
+        #expect(abs(try await asset.load(.duration).seconds - 2) < 0.1)
+
+        try await MediaProcessor.trim(final, to: trimmed, start: 0.5, end: 1.5)
+        #expect(abs(try await AVURLAsset(url: trimmed).load(.duration).seconds - 1) < 0.1)
+    }
+
+    @Test func audioOnlyNeedsASource() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("velo-none-\(UUID().uuidString).mov")
+        #expect(throws: CaptureWriter.WriterError.self) {
+            _ = try CaptureWriter(configuration: .audioOnly(outputURL: url, audioSources: []), queue: DispatchQueue(label: "t"))
+        }
+    }
+
+    @Test func libraryListsAudioRecordings() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("velo-lib-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = RecordingLibrary(directory: dir)
+        try library.prepare()
+        try Data([0]).write(to: library.newRecordingURL(pathExtension: "m4a"))
+        let recordings = try library.recordings()
+        #expect(recordings.count == 1)
+        #expect(recordings[0].isAudioOnly)
+    }
+
+    @Test func optionsToleratesUnknownModes() throws {
+        let options = try JSONDecoder().decode(RecordingOptions.self, from: Data(#"{"mode":"hologram","hideNotifications":false}"#.utf8))
+        #expect(options.mode == .display)
+        #expect(!options.hideNotifications)
+        #expect(try JSONDecoder().decode(RecordingOptions.self, from: Data(#"{"mode":"camera"}"#.utf8)).mode == .camera)
+    }
+}

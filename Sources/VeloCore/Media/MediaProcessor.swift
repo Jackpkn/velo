@@ -9,20 +9,21 @@ import AVFoundation
 ///    re-encoded with hardware when trimming (frame-accurate cuts).
 public enum MediaProcessor {
     public enum ProcessingError: LocalizedError {
-        case noVideoTrack
+        case noMedia
         case cannotAdd
         case failed(Error?)
 
         public var errorDescription: String? {
             switch self {
-            case .noVideoTrack: "The recording has no video."
+            case .noMedia: "The recording has no video or audio."
             case .cannotAdd: "The export could not be configured."
             case .failed(let error): error?.localizedDescription ?? "Processing failed."
             }
         }
     }
 
-    /// Converts a raw capture (.mov with separate audio tracks) into the final shareable .mp4.
+    /// Converts a raw capture (.mov with separate audio tracks) into the final shareable
+    /// .mp4 (or .m4a when `output` has that extension, for audio-only recordings).
     public static func finalize(capture: URL, to output: URL) async throws {
         try await process(input: capture, output: output, timeRange: nil, reencodeVideo: false)
     }
@@ -40,34 +41,80 @@ public enum MediaProcessor {
 
     private static func process(input: URL, output: URL, timeRange: CMTimeRange?, reencodeVideo: Bool) async throws {
         let asset = AVURLAsset(url: input)
-        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw ProcessingError.noVideoTrack
-        }
+        let videoTrack = try await asset.loadTracks(withMediaType: .video).first
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        let formatHint = try await videoTrack.load(.formatDescriptions).first
-        let transform = try await videoTrack.load(.preferredTransform)
-        let naturalSize = try await videoTrack.load(.naturalSize)
-        let frameRate = try await videoTrack.load(.nominalFrameRate)
-        let codecType = formatHint.map { CMFormatDescriptionGetMediaSubType($0) }
+        guard videoTrack != nil || !audioTracks.isEmpty else { throw ProcessingError.noMedia }
 
         try? FileManager.default.removeItem(at: output)
 
         let reader = try AVAssetReader(asset: asset)
         if let timeRange { reader.timeRange = timeRange }
-        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        // Audio-only recordings become .m4a; everything else .mp4.
+        let fileType: AVFileType = output.pathExtension.lowercased() == "m4a" ? .m4a : .mp4
+        let writer = try AVAssetWriter(outputURL: output, fileType: fileType)
         writer.shouldOptimizeForNetworkUse = true
 
+        var pairs: [(AVAssetReaderOutput, AVAssetWriterInput, String)] = []
+
         // Video
-        let videoOutput: AVAssetReaderTrackOutput
-        let videoInput: AVAssetWriterInput
-        if reencodeVideo {
-            videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
+        if let videoTrack {
+            let (videoOutput, videoInput) = try await videoPipeline(for: videoTrack, reencode: reencodeVideo)
+            guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else { throw ProcessingError.cannotAdd }
+            reader.add(videoOutput)
+            writer.add(videoInput)
+            pairs.append((videoOutput, videoInput, "video"))
+        }
+
+        // Audio: mix every track down to one.
+        if !audioTracks.isEmpty {
+            let mixOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: AudioFormat.pcmSettings)
+            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioFormat.aacSettings)
+            guard reader.canAdd(mixOutput), writer.canAdd(audioInput) else { throw ProcessingError.cannotAdd }
+            reader.add(mixOutput)
+            writer.add(audioInput)
+            pairs.append((mixOutput, audioInput, "audio"))
+        }
+
+        guard reader.startReading() else { throw ProcessingError.failed(reader.error) }
+        guard writer.startWriting() else { throw ProcessingError.failed(writer.error) }
+        writer.startSession(atSourceTime: timeRange?.start ?? .zero)
+
+        await withTaskGroup(of: Void.self) { group in
+            for (output, input, label) in pairs {
+                let pair = UncheckedSendable((output, input))
+                group.addTask { await pump(from: pair.value.0, to: pair.value.1, label: label) }
+            }
+        }
+
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw ProcessingError.failed(reader.error)
+        }
+        if let timeRange { writer.endSession(atSourceTime: timeRange.end) }
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw ProcessingError.failed(writer.error) }
+    }
+
+    /// Passthrough (lossless, fast) or hardware re-encode (frame-accurate trims).
+    private static func videoPipeline(
+        for track: AVAssetTrack, reencode: Bool
+    ) async throws -> (AVAssetReaderTrackOutput, AVAssetWriterInput) {
+        let formatHint = try await track.load(.formatDescriptions).first
+        let transform = try await track.load(.preferredTransform)
+        let output: AVAssetReaderTrackOutput
+        let input: AVAssetWriterInput
+
+        if reencode {
+            let naturalSize = try await track.load(.naturalSize)
+            let frameRate = try await track.load(.nominalFrameRate)
+            let codecType = formatHint.map { CMFormatDescriptionGetMediaSubType($0) }
+            output = AVAssetReaderTrackOutput(track: track, outputSettings: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             ])
             let codec: VideoCodec = codecType == kCMVideoCodecType_HEVC ? .hevc : .h264
             let width = VideoEncodingProfile.evenPixels(Double(naturalSize.width))
             let height = VideoEncodingProfile.evenPixels(Double(naturalSize.height))
-            videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            input = AVAssetWriterInput(mediaType: .video, outputSettings: [
                 AVVideoCodecKey: codec == .hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
                 AVVideoWidthKey: width,
                 AVVideoHeightKey: height,
@@ -80,44 +127,12 @@ public enum MediaProcessor {
                 ],
             ])
         } else {
-            videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
-            videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: formatHint)
+            output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: formatHint)
         }
-        videoOutput.alwaysCopiesSampleData = false
-        videoInput.transform = transform
-        guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else { throw ProcessingError.cannotAdd }
-        reader.add(videoOutput)
-        writer.add(videoInput)
-
-        // Audio: mix every track down to one.
-        var audioPair: (AVAssetReaderOutput, AVAssetWriterInput)?
-        if !audioTracks.isEmpty {
-            let mixOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: AudioFormat.pcmSettings)
-            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioFormat.aacSettings)
-            guard reader.canAdd(mixOutput), writer.canAdd(audioInput) else { throw ProcessingError.cannotAdd }
-            reader.add(mixOutput)
-            writer.add(audioInput)
-            audioPair = (mixOutput, audioInput)
-        }
-
-        guard reader.startReading() else { throw ProcessingError.failed(reader.error) }
-        guard writer.startWriting() else { throw ProcessingError.failed(writer.error) }
-        writer.startSession(atSourceTime: timeRange?.start ?? .zero)
-
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await pump(from: videoOutput, to: videoInput, label: "video") }
-            if let (output, input) = audioPair {
-                group.addTask { await pump(from: output, to: input, label: "audio") }
-            }
-        }
-
-        if reader.status == .failed {
-            writer.cancelWriting()
-            throw ProcessingError.failed(reader.error)
-        }
-        if let timeRange { writer.endSession(atSourceTime: timeRange.end) }
-        await writer.finishWriting()
-        guard writer.status == .completed else { throw ProcessingError.failed(writer.error) }
+        output.alwaysCopiesSampleData = false
+        input.transform = transform
+        return (output, input)
     }
 
     /// Copies samples until the reader output is exhausted.

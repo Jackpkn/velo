@@ -22,26 +22,39 @@ public final class CaptureWriter: @unchecked Sendable {
         public var frameRate: Int
         public var codec: VideoCodec
         public var audioSources: Set<AudioSource>
+        /// False for audio-only recordings: no video track, the clock starts at the first audio sample.
+        public var includesVideo: Bool
 
-        public init(outputURL: URL, width: Int, height: Int, frameRate: Int, codec: VideoCodec, audioSources: Set<AudioSource>) {
+        public init(
+            outputURL: URL, width: Int, height: Int, frameRate: Int, codec: VideoCodec,
+            audioSources: Set<AudioSource>, includesVideo: Bool = true
+        ) {
             self.outputURL = outputURL
             self.width = width
             self.height = height
             self.frameRate = frameRate
             self.codec = codec
             self.audioSources = audioSources
+            self.includesVideo = includesVideo
+        }
+
+        public static func audioOnly(outputURL: URL, audioSources: Set<AudioSource>) -> Configuration {
+            Configuration(outputURL: outputURL, width: 0, height: 0, frameRate: 0, codec: .h264,
+                          audioSources: audioSources, includesVideo: false)
         }
     }
 
     public enum WriterError: LocalizedError {
         case cannotAddInput
         case noFramesCaptured
+        case noAudioSources
         case writerFailed(Error?)
 
         public var errorDescription: String? {
             switch self {
             case .cannotAddInput: "The video writer could not be configured."
-            case .noFramesCaptured: "No video frames were captured. Check Screen Recording permission."
+            case .noFramesCaptured: "Nothing was captured. Check Screen Recording, Camera and Microphone permissions."
+            case .noAudioSources: "Turn on the microphone or system audio to record audio."
             case .writerFailed(let error): error?.localizedDescription ?? "The video writer failed."
             }
         }
@@ -51,7 +64,7 @@ public final class CaptureWriter: @unchecked Sendable {
     public let configuration: Configuration
 
     private let writer: AVAssetWriter
-    private let videoInput: AVAssetWriterInput
+    private let videoInput: AVAssetWriterInput?
     private var audioInputs: [AudioSource: AVAssetWriterInput] = [:]
 
     // Mutated only on `queue`.
@@ -67,6 +80,28 @@ public final class CaptureWriter: @unchecked Sendable {
         writer = try AVAssetWriter(outputURL: configuration.outputURL, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = false
 
+        if configuration.includesVideo {
+            let input = Self.makeVideoInput(for: configuration)
+            guard writer.canAdd(input) else { throw WriterError.cannotAddInput }
+            writer.add(input)
+            videoInput = input
+        } else {
+            guard !configuration.audioSources.isEmpty else { throw WriterError.noAudioSources }
+            videoInput = nil
+        }
+
+        for source in AudioSource.allCases where configuration.audioSources.contains(source) {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioFormat.aacSettings)
+            input.expectsMediaDataInRealTime = true
+            guard writer.canAdd(input) else { throw WriterError.cannotAddInput }
+            writer.add(input)
+            audioInputs[source] = input
+        }
+
+        guard writer.startWriting() else { throw WriterError.writerFailed(writer.error) }
+    }
+
+    private static func makeVideoInput(for configuration: Configuration) -> AVAssetWriterInput {
         let bitRate = VideoEncodingProfile.averageBitRate(
             width: configuration.width,
             height: configuration.height,
@@ -82,7 +117,7 @@ public final class CaptureWriter: @unchecked Sendable {
         if configuration.codec == .h264 {
             compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
-        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: configuration.codec == .hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
             AVVideoWidthKey: configuration.width,
             AVVideoHeightKey: configuration.height,
@@ -93,25 +128,14 @@ public final class CaptureWriter: @unchecked Sendable {
             ],
             AVVideoCompressionPropertiesKey: compression,
         ])
-        videoInput.expectsMediaDataInRealTime = true
-        guard writer.canAdd(videoInput) else { throw WriterError.cannotAddInput }
-        writer.add(videoInput)
-
-        for source in AudioSource.allCases where configuration.audioSources.contains(source) {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioFormat.aacSettings)
-            input.expectsMediaDataInRealTime = true
-            guard writer.canAdd(input) else { throw WriterError.cannotAddInput }
-            writer.add(input)
-            audioInputs[source] = input
-        }
-
-        guard writer.startWriting() else { throw WriterError.writerFailed(writer.error) }
+        input.expectsMediaDataInRealTime = true
+        return input
     }
 
     // MARK: - Sample intake (on `queue`)
 
     public func appendVideo(_ sample: CMSampleBuffer) {
-        guard !isFinishing, writer.status == .writing else { return }
+        guard !isFinishing, writer.status == .writing, let videoInput else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
 
         if !timeline.hasStarted {
@@ -124,9 +148,16 @@ public final class CaptureWriter: @unchecked Sendable {
     }
 
     public func appendAudio(_ sample: CMSampleBuffer, from source: AudioSource) {
-        guard !isFinishing, writer.status == .writing, timeline.hasStarted,
-              let input = audioInputs[source] else { return }
-        append(sample, to: input, hostPTS: CMSampleBufferGetPresentationTimeStamp(sample))
+        guard !isFinishing, writer.status == .writing, let input = audioInputs[source] else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        // With video, the first frame starts the clock (so audio never precedes picture);
+        // audio-only recordings start at the first audio sample instead.
+        if !timeline.hasStarted {
+            guard videoInput == nil else { return }
+            timeline.start(at: pts)
+            writer.startSession(atSourceTime: .zero)
+        }
+        append(sample, to: input, hostPTS: pts)
     }
 
     @discardableResult
@@ -172,8 +203,11 @@ public final class CaptureWriter: @unchecked Sendable {
     ///   delivers frames when the screen changes, so the last frame is repeated at
     ///   this time to make the video last as long as the recording did.
     public func finish(at stopTime: CMTime = CaptureWriter.hostTime) async throws -> RecordingTimeline {
-        let (timeline, hasVideo): (RecordingTimeline, Bool) = queue.sync {
+        let (timeline, hasMedia): (RecordingTimeline, Bool) = queue.sync {
             isFinishing = true
+            guard let videoInput else {
+                return (self.timeline, !lastPTS.isEmpty)
+            }
             let videoKey = ObjectIdentifier(videoInput)
             if let lastVideoSample, let lastWritten = lastPTS[videoKey] {
                 let end = self.timeline.elapsed(at: stopTime)
@@ -185,13 +219,13 @@ public final class CaptureWriter: @unchecked Sendable {
             return (self.timeline, lastPTS[videoKey] != nil)
         }
 
-        guard hasVideo else {
+        guard hasMedia else {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: configuration.outputURL)
             throw WriterError.noFramesCaptured
         }
 
-        videoInput.markAsFinished()
+        videoInput?.markAsFinished()
         audioInputs.values.forEach { $0.markAsFinished() }
         await writer.finishWriting()
 

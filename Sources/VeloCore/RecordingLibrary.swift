@@ -9,6 +9,8 @@ public struct Recording: Identifiable, Hashable {
     public var id: URL { url }
     public var title: String { url.deletingPathExtension().lastPathComponent }
     public var sidecarURL: URL { RecordingLibrary.sidecarURL(for: url) }
+    /// Audio-only recordings (`.m4a`) have no picture to edit.
+    public var isAudioOnly: Bool { RecordingLibrary.audioExtensions.contains(url.pathExtension.lowercased()) }
 
     public init(url: URL, createdAt: Date, fileSize: Int64) {
         self.url = url
@@ -56,6 +58,8 @@ public enum RecordingNaming {
 ///       .capture/                                ← in-flight raw captures
 public struct RecordingLibrary {
     public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
+    public static let audioExtensions: Set<String> = ["m4a"]
+    public static var mediaExtensions: Set<String> { videoExtensions.union(audioExtensions) }
     public static let sidecarSuffix = ".velo.json"
 
     public let directory: URL
@@ -85,10 +89,10 @@ public struct RecordingLibrary {
         try fileManager.createDirectory(at: captureDirectory, withIntermediateDirectories: true)
     }
 
-    public func newRecordingURL(date: Date = Date(), suffix: String? = nil) -> URL {
+    public func newRecordingURL(date: Date = Date(), suffix: String? = nil, pathExtension: String = "mp4") -> URL {
         var base = RecordingNaming.baseName(for: date)
         if let suffix { base += " \(suffix)" }
-        return RecordingNaming.uniqueURL(in: directory, baseName: base, pathExtension: "mp4") {
+        return RecordingNaming.uniqueURL(in: directory, baseName: base, pathExtension: pathExtension) {
             fileManager.fileExists(atPath: $0.path)
         }
     }
@@ -108,7 +112,7 @@ public struct RecordingLibrary {
             options: [.skipsHiddenFiles]
         )
         return urls
-            .filter { Self.videoExtensions.contains($0.pathExtension.lowercased()) }
+            .filter { Self.mediaExtensions.contains($0.pathExtension.lowercased()) }
             .compactMap { url -> Recording? in
                 guard let values = try? url.resourceValues(forKeys: Set(keys)),
                       values.isRegularFile == true
