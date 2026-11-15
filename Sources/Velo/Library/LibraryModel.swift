@@ -112,14 +112,18 @@ final class LibraryModel: ObservableObject {
 
         do {
             try await RenderPipeline.export(editor.recording.url, plan: plan, timeRange: range, to: output) { progress in
-                Task { @MainActor [weak self] in
-                    if case .exporting = self?.activity { self?.activity = .exporting(progress) }
+                Task { @MainActor in
+                    if case .exporting = self.activity { self.activity = .exporting(progress) }
                 }
             }
             // Keep clicks/cursor for re-editing when the picture wasn't transformed.
             if plan.isIdentity, var log = editor.log {
                 log = log.trimmed(start: trim.start, end: trim.end)
                 try? log.write(to: RecordingLibrary.sidecarURL(for: output))
+            }
+            // Speech timing is unaffected by visual edits, so the transcript always carries over.
+            if let transcript = try? Transcript.read(from: Transcript.sidecarURL(for: editor.recording.url)) {
+                try? transcript.trimmed(start: trim.start, end: trim.end).write(to: Transcript.sidecarURL(for: output))
             }
             reload(selecting: output)
             return selectedRecording
@@ -159,8 +163,8 @@ final class LibraryModel: ObservableObject {
         do {
             let uploader = try sharing.makeUploader()
             let result = try await uploader.upload(fileAt: recording.url, recordedAt: recording.createdAt) { progress in
-                Task { @MainActor [weak self] in
-                    if case .uploading = self?.activity { self?.activity = .uploading(progress.fractionCompleted) }
+                Task { @MainActor in
+                    if case .uploading = self.activity { self.activity = .uploading(progress.fractionCompleted) }
                 }
             }
             try? ShareRecord(key: result.key, url: result.publicURL, sharedAt: Date()).write(for: recording.url)

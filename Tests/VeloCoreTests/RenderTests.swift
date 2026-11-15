@@ -146,7 +146,7 @@ struct EditSettingsTests {
 
         let partial = try JSONDecoder().decode(EditSettings.self, from: Data(#"{"zoomEnabled": false}"#.utf8))
         #expect(partial.zoomEnabled == false)
-        #expect(partial.background == BackgroundStyle())
+        #expect(partial.background == BackdropStyle())
     }
 
     @Test func defaultsFollowTheRecording() {

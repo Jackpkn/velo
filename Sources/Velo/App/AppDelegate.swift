@@ -74,6 +74,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// `velo://record`, `velo://stop`, `velo://pause`, `velo://library`, `velo://settings`
+    /// for Shortcuts, Raycast, Alfred and scripts.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "velo" {
+            switch url.host ?? url.path {
+            case "record": coordinator.startRecording()
+            case "stop": coordinator.stopRecording()
+            case "toggle": coordinator.toggleRecording()
+            case "pause": coordinator.togglePause()
+            case "library": showLibrary()
+            case "settings": showSettings()
+            default: showRecorder()
+            }
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard coordinator.phase.isCapturing else { return .terminateNow }
         let alert = NSAlert()

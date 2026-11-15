@@ -39,8 +39,8 @@ final class CaptionsModel: ObservableObject {
         job = Task {
             do {
                 let transcript = try await TranscriptionService().transcribe(videoURL: url) { progress in
-                    Task { @MainActor [weak self] in
-                        if self?.isWorking == true { self?.state = .working(progress) }
+                    Task { @MainActor in
+                        if self.isWorking { self.state = .working(progress) }
                     }
                 }
                 try? transcript.write(to: Transcript.sidecarURL(for: url))

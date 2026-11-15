@@ -34,7 +34,7 @@ public struct CaptionOverlay: @unchecked Sendable {
 /// from Core Image's render threads (all members are immutable).
 public struct RenderPlan: @unchecked Sendable {
     public var zoom: ZoomTimeline?
-    public var background = BackgroundStyle()
+    public var background = BackdropStyle()
     public var cursorTrack: CursorTrack?
     public var cursorImage: CursorImage?
     public var cursorScale = 1.0
@@ -140,7 +140,7 @@ public enum Compositor {
             .cropped(to: frame)
     }
 
-    private static func applyBackground(to image: CIImage, style: BackgroundStyle, frame: CGRect) -> CIImage {
+    private static func applyBackground(to image: CIImage, style: BackdropStyle, frame: CGRect) -> CIImage {
         guard style.isVisible else { return image }
         let pad = CGFloat(min(max(style.padding, 0), 0.25))
         let scale = 1 - 2 * pad
@@ -193,7 +193,7 @@ public enum Compositor {
         ])?.outputImage
     }
 
-    private static func backdrop(for preset: BackgroundStyle.Preset, frame: CGRect) -> CIImage {
+    private static func backdrop(for preset: BackdropStyle.Preset, frame: CGRect) -> CIImage {
         let colors = preset.colors.map { CIColor(red: $0.red, green: $0.green, blue: $0.blue, alpha: $0.alpha) }
         guard colors.count >= 2,
               let gradient = CIFilter(name: "CILinearGradient", parameters: [

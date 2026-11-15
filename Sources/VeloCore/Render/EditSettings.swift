@@ -52,7 +52,7 @@ public struct RGBAColor: Codable, Equatable, Hashable, Sendable {
 }
 
 /// Backdrop that frames the recording (Screen Studio-style "wallpaper").
-public struct BackgroundStyle: Codable, Equatable, Sendable {
+public struct BackdropStyle: Codable, Equatable, Sendable {
     public struct Preset: Identifiable, Equatable, Sendable {
         public var id: String
         public var name: String
@@ -123,7 +123,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
     /// Hand-edited segments. `nil` means "plan automatically from clicks".
     public var zoomSegments: [ZoomSegment]?
 
-    public var background = BackgroundStyle()
+    public var background = BackdropStyle()
     public var cursor = CursorStyle()
     public var captions = CaptionStyle()
 
@@ -144,7 +144,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         zoomEnabled = try c.decodeIfPresent(Bool.self, forKey: .zoomEnabled) ?? d.zoomEnabled
         zoom = try c.decodeIfPresent(ZoomSettings.self, forKey: .zoom) ?? d.zoom
         zoomSegments = try c.decodeIfPresent([ZoomSegment].self, forKey: .zoomSegments)
-        background = try c.decodeIfPresent(BackgroundStyle.self, forKey: .background) ?? d.background
+        background = try c.decodeIfPresent(BackdropStyle.self, forKey: .background) ?? d.background
         cursor = try c.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? d.cursor
         captions = try c.decodeIfPresent(CaptionStyle.self, forKey: .captions) ?? d.captions
     }

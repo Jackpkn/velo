@@ -89,7 +89,9 @@ struct SharingSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        // A grouped Form scrolls, so it reports no ideal height of its own;
+        // without an explicit height the window collapses to its title bar.
+        .frame(width: 480, height: 600)
         .onAppear(perform: populate)
     }
 

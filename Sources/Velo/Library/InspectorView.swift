@@ -32,6 +32,7 @@ struct InspectorView: View {
             .disabled(!editor.settings.zoomEnabled)
 
             HStack {
+                // Always available: adding a zoom turns zooming on.
                 Button("Add at Playhead") { editor.addZoom() }
                 Spacer()
                 if editor.isZoomCustomized {
@@ -40,7 +41,6 @@ struct InspectorView: View {
                 }
             }
             .controlSize(.small)
-            .disabled(!editor.settings.zoomEnabled)
         } header: {
             Text("Zoom")
         } footer: {
@@ -61,7 +61,7 @@ struct InspectorView: View {
             Toggle("Frame video", isOn: $editor.settings.background.enabled)
             if editor.settings.background.enabled {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 8), count: 8), spacing: 8) {
-                    ForEach(BackgroundStyle.presets) { preset in
+                    ForEach(BackdropStyle.presets) { preset in
                         swatch(preset)
                     }
                 }
@@ -77,7 +77,7 @@ struct InspectorView: View {
         }
     }
 
-    private func swatch(_ preset: BackgroundStyle.Preset) -> some View {
+    private func swatch(_ preset: BackdropStyle.Preset) -> some View {
         let selected = editor.settings.background.presetID == preset.id
         let colors = preset.colors.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
         return Circle()

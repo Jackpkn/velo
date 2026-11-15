@@ -1,6 +1,6 @@
 # Velo
 
-A fast, native screen recorder for macOS. It does what Loom does, but runs entirely on your Mac: no account, no subscription, no uploads.
+A fast, native screen recorder and editor for macOS: Loom-style recording plus Screen Studio-style editing, running on your Mac. No account, no subscription. Share links upload only to storage *you* own.
 
 - **Screen, window or area** capture via ScreenCaptureKit, with hardware H.264/HEVC encoding
 - **Camera bubble** you can drag, resize (double-click) and hide (right-click). It appears in the video exactly as you see it
@@ -8,7 +8,14 @@ A fast, native screen recorder for macOS. It does what Loom does, but runs entir
 - **Floating control bar** with timer, pause/resume, stop and discard. It is never recorded
 - **3-2-1 countdown**, **global hotkeys** (no Accessibility permission needed)
 - **Library** with instant playback, **frame-accurate trim**, one-click **Copy Video** (paste into Slack, Mail…), reveal and delete
-- **Auto-zoom (Screen Studio-style):** Velo records your clicks and smoothly zooms in on each one, pans between clicks that are close together, and zooms back out. Preview it live in the Library, pick 1.5× / 2× / 2.5×, and export. It combines with trimming
+- **Editor** with live preview; every edit is non-destructive and saved per recording:
+  - **Auto-zoom** on clicks (smooth ease, pans between nearby clicks), plus **manual zoom editing**: add, drag, resize, delete, and click the video to aim
+  - **Backgrounds:** gradient/solid backdrop, padding, rounded corners, shadow
+  - **Smooth cursor:** record with the real pointer hidden, then Velo redraws a gliding, resizable cursor from the recorded path; **click highlights** work on any recording
+  - **Captions:** on-device transcription (SpeechAnalyzer), burned-in captions, SRT/WebVTT/text export, clickable transcript
+  - **Trim**, then one-pass **export** with progress
+- **Share links** to your own S3-compatible storage (Cloudflare R2, AWS S3, Backblaze B2, MinIO…), with copy link / stop sharing. SigV4 signing is implemented natively and your secret stays in the Keychain
+- **Automation:** `velo://record`, `velo://stop`, `velo://toggle`, `velo://pause`, `velo://library`, `velo://settings`
 
 | Shortcut | Action |
 |---|---|
@@ -62,7 +69,11 @@ Sources/
     RecordingLibrary     on-disk layout, naming, listing, trash
     TrimRange            trim handle constraints, duration formatting
     Media/               CaptureWriter (realtime encode), MediaProcessor (mixdown, trim)
-    Zoom/                ZoomPlanner/ZoomTimeline (click → camera path), ZoomRenderer (Core Image)
+    Zoom/                ZoomPlanner/ZoomTimeline (click → camera path), ZoomTrackEditor (manual edits)
+    Render/              Compositor (per-frame pipeline), RenderPipeline (preview/export),
+                         CursorTrack (smoothed path), EditSettings (per-recording edit doc)
+    Captions/            Transcript, CaptionBuilder, SubtitleFormatter, TranscriptionService
+    Sharing/             StorageConfiguration, SigV4Signer, S3Uploader, ObjectKeyBuilder, SecretStore
   Velo/
     App/                 entry point, AppDelegate, menu bar
     Recording/           RecordingCoordinator, the state machine that orchestrates everything
@@ -87,7 +98,7 @@ Design choices:
 - **The camera bubble is a real window** that ScreenCaptureKit records, so there is no compositing step and what you see is what you get. Velo's own controls are excluded from the capture filter.
 - **Realtime path stays minimal.** Audio sources go to separate tracks while recording; mixing happens in a fast offline pass (video is copied, not re-encoded).
 - **One clock.** Writer, timer and click log all use `RecordingTimeline`, so pauses never desync anything.
-- **Non-destructive editing.** Zoom is a render-time effect driven by the click sidecar, so the original recording is never changed. The planner times each zoom to land exactly on its click, and bursts of clicks become a single zoom that pans.
+- **Non-destructive editing.** Every recording has sidecars: `.velo.json` (clicks + cursor path), `.edit.json` (your edits), `.transcript.json`, `.share.json`. One `Compositor` renders cursor → click pulses → zoom → backdrop → captions per frame, and the same code drives the live preview and the export, so what you see is what you get.
 
 ## Roadmap
 
