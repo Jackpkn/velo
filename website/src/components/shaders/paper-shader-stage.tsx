@@ -17,7 +17,8 @@ export type PaperShaderVariant =
   | "smoke-eclipse"
   | "warp-indigo"
   | "dither-mono"
-  | "install-grain";
+  | "install-grain"
+  | "footer-horizon";
 
 export interface PaperShaderStageProps {
   /** Curated dark-mode Paper Shader preset. */
@@ -38,10 +39,11 @@ const FALLBACKS: Record<PaperShaderVariant, string> = {
     "radial-gradient(circle at 50% 45%, rgba(56, 189, 248, 0.34), rgba(99, 102, 241, 0.2) 48%, #050507 82%)",
   "warp-indigo":
     "radial-gradient(ellipse 80% 65% at 55% 25%, rgba(99, 102, 241, 0.48), rgba(14, 165, 233, 0.24) 52%, #050507 85%)",
-  "dither-mono":
-    "linear-gradient(180deg, #1b1b24 0%, #050507 85%)",
+  "dither-mono": "linear-gradient(180deg, #1b1b24 0%, #050507 85%)",
   "install-grain":
     "radial-gradient(ellipse 80% 70% at 50% 100%, rgba(56, 189, 248, 0.28), #07070c 78%)",
+  "footer-horizon":
+    "radial-gradient(ellipse 90% 65% at 50% 100%, rgba(29, 78, 216, 0.42), rgba(242, 124, 99, 0.16) 45%, #050507 82%)",
 };
 
 const FULL_SIZE_STYLE = { width: "100%", height: "100%" } as const;
@@ -81,7 +83,10 @@ export function PaperShaderStage({
     <div
       ref={containerRef}
       aria-hidden="true"
-      className={cn("pointer-events-none relative h-full w-full overflow-hidden", className)}
+      className={cn(
+        "pointer-events-none relative h-full w-full overflow-hidden",
+        className
+      )}
       style={{ background: FALLBACKS[variant] }}
     >
       {variant === "mesh-ocean" ? (
@@ -170,6 +175,21 @@ export function PaperShaderStage({
           noise={0.32}
           scale={1.12}
           speed={active ? (speed ?? 0.28) : 0}
+          maxPixelCount={1440 * 900}
+          style={FULL_SIZE_STYLE}
+        />
+      ) : null}
+
+      {variant === "footer-horizon" ? (
+        <MeshGradient
+          colors={["#050507", "#0a1530", "#1d4ed8", "#f27c63", "#050507"]}
+          distortion={0.62}
+          swirl={0.4}
+          grainMixer={0.22}
+          grainOverlay={0.16}
+          scale={1.25}
+          offsetY={0.32}
+          speed={active ? (speed ?? 0.24) : 0}
           maxPixelCount={1440 * 900}
           style={FULL_SIZE_STYLE}
         />

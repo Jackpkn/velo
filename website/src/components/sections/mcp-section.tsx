@@ -15,16 +15,22 @@ export function McpSection() {
   return (
     <section
       id="mcp"
-      className="scroll-mt-16 border-b border-hairline py-24 sm:py-28"
+      className="relative isolate scroll-mt-16 overflow-hidden border-b border-hairline bg-[#08090e] py-24 sm:py-28"
     >
-      <div className="mx-auto max-w-6xl space-y-12 px-5 sm:px-8">
+      {/* Subtle tonal ember/cobalt ambient top wash */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 z-0 h-[380px] bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,rgba(242,124,99,0.08),transparent_72%)]"
+      />
+
+      <div className="relative z-10 mx-auto max-w-6xl space-y-12 px-5 sm:px-8">
         <div className="max-w-2xl space-y-2.5">
           <h2 className="text-3xl font-semibold tracking-[-0.035em] text-ink sm:text-4xl">
             Hand the whole trace to your coding agent.
           </h2>
           <p className="text-sm leading-relaxed text-ink-muted sm:text-[15px]">
             Record a bug or UI walkthrough once. Velo logs Accessibility UI
-            clicks, browser URLs, spoken transcripts, and click keyframes—ready
+            clicks, browser URLs, spoken transcripts, and click keyframes, ready
             via one-click Copy Agent Prompt or the bundled{" "}
             <code className="font-mono text-ink-secondary">velo-mcp</code> stdio
             server.
@@ -32,7 +38,7 @@ export function McpSection() {
         </div>
 
         <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-2">
-          {/* Left: Interactive Raster UI Orbit */}
+          {/* Left: Interactive Tool Orbit */}
           <BorderBeamCard
             accentColor="#f27c63"
             secondaryColor="#38bdf8"
@@ -90,7 +96,7 @@ export function McpSection() {
           </BorderBeamCard>
 
           {/* Right: Clean Tabbed MCP Config + Context Summary */}
-          <div className="flex h-full min-w-0 flex-col justify-between rounded-2xl border border-hairline bg-card p-6">
+          <div className="flex h-full min-w-0 flex-col justify-between rounded-2xl border border-hairline bg-card/90 p-6">
             <Tabs defaultValue="config" className="flex h-full flex-col gap-5">
               <div className="flex items-center justify-between gap-3">
                 <TabsList className="h-9 rounded-full border border-hairline bg-elevated p-1">
@@ -132,7 +138,7 @@ export function McpSection() {
                     <code className="font-mono text-ink-secondary">
                       /Applications/Velo.app
                     </code>
-                    —no background server or cloud token needed.
+                    . No background server or cloud token needed.
                   </p>
                 </div>
 
@@ -151,7 +157,10 @@ export function McpSection() {
                 </dl>
               </TabsContent>
 
-              <TabsContent value="context" className="flex flex-1 flex-col gap-3">
+              <TabsContent
+                value="context"
+                className="flex flex-1 flex-col gap-3"
+              >
                 <p className="text-xs leading-relaxed text-ink-muted">
                   Every time you record, Velo stores a lightweight{" "}
                   <code className="font-mono text-ink-secondary">

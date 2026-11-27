@@ -5,18 +5,6 @@ export interface NavLink {
   href: string;
 }
 
-export interface ProductView {
-  id: "studio" | "capture" | "mcp";
-  label: string;
-  title: string;
-  description: string;
-  points: [string, string, string];
-  imageSrc: string;
-  imageAlt: string;
-  width: number;
-  height: number;
-}
-
 export interface HeroShaderOption {
   id: Extract<
     PaperShaderVariant,
@@ -26,10 +14,29 @@ export interface HeroShaderOption {
   swatch: string;
 }
 
+export interface StudioClip {
+  id: string;
+  fileName: string;
+  title: string;
+  duration: string;
+  size: string;
+  route: string;
+  badge: string;
+  metricA: { label: string; value: string; delta: string };
+  metricB: { label: string; value: string; delta: string };
+  metricC: { label: string; value: string; delta: string };
+  endpoint: string;
+  status: string;
+  caption: string;
+  zoomCount: number;
+  clickCount: number;
+  bars: number[];
+}
+
 export const VELO_LINKS = {
   github: "https://github.com/Jackpkn/velo",
   readme: "https://github.com/Jackpkn/velo#readme",
-  rasterUi: "https://github.com/Jackpkn/raster-ui",
+  issues: "https://github.com/Jackpkn/velo/issues",
 } as const;
 
 export const NAV_LINKS: NavLink[] = [
@@ -39,13 +46,6 @@ export const NAV_LINKS: NavLink[] = [
   { label: "Install", href: "#install" },
 ];
 
-export const CORE_SPECS = [
-  { value: "~1.6 MB", label: "Pure Swift binary" },
-  { value: "0 deps", label: "Apple frameworks only" },
-  { value: "0.0%", label: "Idle CPU load" },
-  { value: "178", label: "Swift tests" },
-] as const;
-
 export const HERO_SHADERS: HeroShaderOption[] = [
   { id: "mesh-ocean", label: "Ocean Mesh", swatch: "#38bdf8" },
   { id: "grain-ember", label: "Ember Grain", swatch: "#f27c63" },
@@ -54,56 +54,68 @@ export const HERO_SHADERS: HeroShaderOption[] = [
   { id: "dither-mono", label: "Bayer 4×4", swatch: "#d4d4d8" },
 ];
 
-export const PRODUCT_VIEWS: ProductView[] = [
+export const STUDIO_CLIPS: StudioClip[] = [
   {
-    id: "studio",
-    label: "Studio Editor",
-    title: "Non-destructive editing, auto-zoom & backdrops",
-    description:
-      "Your raw recording in ~/Movies/Velo stays untouched while cuts, click-driven zoom keyframes, captions, 3D tilt, and aspect ratios render live at 60 fps.",
-    points: [
-      "Multi-cut, drop silences & 2.5× auto-speed idle",
-      "One-click 16:9, 9:16 auto-pan, 1:1 & 4:5 framing",
-      "Export edited MP4, looping GIF, or copy to clipboard",
-    ],
-    imageSrc: "/images/editor-studio.png",
-    imageAlt: "Velo Library and Non-Destructive Video Editor on macOS",
-    width: 2560,
-    height: 1600,
+    id: "tour",
+    fileName: "Product Tour.mp4",
+    title: "Product Tour",
+    duration: "0:42",
+    size: "48.2 MB",
+    route: "acme-app.dev / analytics",
+    badge: "v2.4 Live",
+    metricA: { label: "Conversion", value: "38.4%", delta: "+6.2%" },
+    metricB: { label: "API Latency", value: "42 ms", delta: "-18 ms" },
+    metricC: { label: "Active Seats", value: "1,420", delta: "+94" },
+    endpoint: "POST /v1/checkout/confirm",
+    status: "200 OK",
+    caption: "Now click Confirm to verify the 42 ms response time",
+    zoomCount: 2,
+    clickCount: 7,
+    bars: [44, 62, 54, 78, 66, 92, 84],
   },
   {
-    id: "capture",
-    label: "Capture & Draw",
-    title: "Five capture modes with live desktop annotation",
-    description:
-      "Record full screen, a single window, custom area, camera, or audio. Draw live with Pen, Arrow, Box, Highlighter, or 3.5s Laser Fade while Velo hides its own controls and distracting apps.",
-    points: [
-      "Hide Notifications, Finder desktop icons & chosen apps",
-      "Auto-frame face with Center Stage & Vision background blur",
-      "Floating control bar & teleprompter never appear in video",
-    ],
-    imageSrc: "/images/recorder-and-drawing.png",
-    imageAlt: "Velo Recorder window, auto-framed camera bubble, and live drawing tools",
-    width: 2400,
-    height: 1520,
+    id: "bugfix",
+    fileName: "Checkout Bug Fix.mp4",
+    title: "Checkout Bug Fix",
+    duration: "0:29",
+    size: "29.1 MB",
+    route: "localhost:3000 / checkout",
+    badge: "Staging",
+    metricA: { label: "Retry Rate", value: "14.2%", delta: "+9.1%" },
+    metricB: { label: "Timeout p95", value: "4.8 s", delta: "+3.9 s" },
+    metricC: { label: "Failed Jobs", value: "19", delta: "+12" },
+    endpoint: "POST /v1/payments/intent",
+    status: "504 GATEWAY",
+    caption: "Notice the retry button stays locked until a hard reload",
+    zoomCount: 3,
+    clickCount: 11,
+    bars: [30, 38, 42, 88, 96, 60, 48],
   },
   {
-    id: "mcp",
-    label: "MCP & Sharing",
-    title: "AI coding agent handoff & bring-your-own S3",
-    description:
-      "Expose recorded clicks, Accessibility UI labels, browser URLs, and transcripts via the bundled velo-mcp stdio server, or share directly to your own S3 bucket with a chaptered HTML player.",
-    points: [
-      "Built-in stdio MCP server for Claude Code, Cursor & Codex",
-      "Native AWS SigV4 signing with macOS Keychain credentials",
-      "Scriptable global hotkeys and velo:// URL deep links",
-    ],
-    imageSrc: "/images/agent-mcp-sharing.png",
-    imageAlt: "Velo MCP server configuration and self-hosted S3 sharing preferences",
-    width: 2400,
-    height: 1280,
+    id: "critique",
+    fileName: "Design Critique.mp4",
+    title: "Design Critique",
+    duration: "1:18",
+    size: "61.8 MB",
+    route: "figma.com / velo-studio",
+    badge: "Review",
+    metricA: { label: "Frame Pace", value: "60 fps", delta: "0 drops" },
+    metricB: { label: "Bundle", value: "1.6 MB", delta: "Swift 6" },
+    metricC: { label: "Idle RAM", value: "30 MB", delta: "-78%" },
+    endpoint: "RENDER /compositor/export",
+    status: "READY",
+    caption: "Let's tighten the padding around the floating toolbar here",
+    zoomCount: 2,
+    clickCount: 5,
+    bars: [68, 74, 72, 80, 86, 90, 94],
   },
 ];
+
+export const SAMPLE_AGENT_PROMPT = `# Velo Agent Brief: Product Tour (0:42)
+- Active URL: https://acme-app.dev/analytics
+- Clicked UI: AXButton "Active Seats (1,420)", AXButton "Confirm"
+- Transcript [0:18]: "Now click Confirm to verify the 42 ms response time"
+- Keyframes: 2 JPEG click moments attached via velo-mcp`;
 
 export const SHORTCUT_KEYS = [
   { id: "rec", glyph: "⌥⇧R", action: "Start / Stop Recording" },
@@ -125,22 +137,26 @@ export const MCP_TOOLS = [
   {
     shortLabel: "LIST",
     name: "list_recordings",
-    detail: "Search recent recordings by title, active app, browser URL, or spoken text.",
+    detail:
+      "Search recent recordings by title, active app, browser URL, or spoken text.",
   },
   {
     shortLabel: "CONTEXT",
     name: "get_recording_context",
-    detail: "Inspect clicks, Accessibility UI element labels/roles, keystrokes, URLs, and transcript cues.",
+    detail:
+      "Inspect clicks, Accessibility UI element labels/roles, keystrokes, URLs, and transcript cues.",
   },
   {
     shortLabel: "PROMPT",
     name: "build_agent_prompt",
-    detail: "Generate a structured Markdown brief alongside extracted JPEG click keyframes.",
+    detail:
+      "Generate a structured Markdown brief alongside extracted JPEG click keyframes.",
   },
   {
     shortLabel: "SEARCH",
     name: "search_transcripts",
-    detail: "Search across all on-device SpeechAnalyzer transcripts with exact timestamps.",
+    detail:
+      "Search across all on-device SpeechAnalyzer transcripts with exact timestamps.",
   },
 ] as const;
 
