@@ -10,7 +10,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
-  CORE_SPECS,
   HERO_SHADERS,
   VELO_LINKS,
   type HeroShaderOption,
@@ -27,18 +26,17 @@ export function HeroSection() {
   return (
     <section
       id="top"
-      className="relative isolate flex min-h-dvh flex-col justify-between overflow-hidden border-b border-hairline pt-14"
+      className="relative isolate flex min-h-dvh flex-col justify-center overflow-hidden border-b border-hairline pt-14"
     >
-      {/* Full-viewport Paper Shaders backdrop (z-0 inside isolate so it never hides behind bg-canvas) */}
+      {/* Full-viewport Paper Shaders backdrop */}
       <div className="pointer-events-none absolute inset-0 z-0">
         <PaperShaderStage variant={shaderId} className="h-full w-full" />
-        {/* Gentle contrast veil for crisp foreground typography + seamless bottom blend */}
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_70%_58%_at_50%_46%,rgba(5,5,7,0.52)_0%,rgba(5,5,7,0.34)_62%,rgba(5,5,7,0.72)_100%)]" />
         <div className="absolute inset-x-0 bottom-0 h-52 bg-gradient-to-t from-canvas via-canvas/75 to-transparent" />
       </div>
 
       {/* Centered full-height hero stage */}
-      <div className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center px-5 py-16 text-center sm:px-8">
+      <div className="relative z-10 mx-auto flex w-full max-w-5xl flex-col items-center justify-center px-5 py-20 text-center sm:px-8">
         <div className="mb-7 inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/45 px-3.5 py-1.5 font-mono text-[11px] text-ink-secondary backdrop-blur-xl">
           <span
             className="h-1.5 w-1.5 rounded-full bg-record shadow-[0_0_8px_#ff453a]"
@@ -61,7 +59,7 @@ export function HeroSection() {
           <code className="rounded bg-black/45 px-1.5 py-0.5 font-mono text-[0.88em] text-ink">
             velo-mcp
           </code>{" "}
-          for AI agents, and S3 sharing—in a ~1.6 MB pure-Swift app.
+          for AI agents, and S3 sharing in one lightweight native Swift app.
         </p>
 
         <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
@@ -83,7 +81,10 @@ export function HeroSection() {
             )}
           >
             <span>See Studio</span>
-            <ArrowDown className="size-4 text-ink-secondary" aria-hidden="true" />
+            <ArrowDown
+              className="size-4 text-ink-secondary"
+              aria-hidden="true"
+            />
           </a>
 
           <a
@@ -144,20 +145,6 @@ export function HeroSection() {
             })}
           </div>
         </div>
-      </div>
-
-      {/* Bottom full-width telemetry bar pinned neatly inside the 100dvh hero */}
-      <div className="relative z-10 border-t border-white/10 bg-canvas/55 backdrop-blur-md">
-        <dl className="mx-auto grid max-w-6xl grid-cols-2 divide-x divide-white/10 px-5 sm:grid-cols-4 sm:px-8">
-          {CORE_SPECS.map((spec) => (
-            <div key={spec.label} className="px-4 py-4 text-center sm:py-5">
-              <dt className="font-mono text-base font-semibold tracking-tight text-ink sm:text-lg">
-                {spec.value}
-              </dt>
-              <dd className="mt-0.5 text-xs text-ink-muted">{spec.label}</dd>
-            </div>
-          ))}
-        </dl>
       </div>
     </section>
   );

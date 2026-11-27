@@ -27,11 +27,11 @@ export const metadata: Metadata = {
   metadataBase: new URL(
     process.env.NEXT_PUBLIC_SITE_URL ?? "https://github.com/Jackpkn/velo"
   ),
-  title: "Velo — Native macOS Screen Recorder & Studio",
+  title: "Velo | Native macOS Screen Recorder & Studio",
   description:
-    "Instant capture, auto-zoom studio, live drawing, velo-mcp handoff for AI coding agents, and S3 sharing in a 1.6 MB pure-Swift macOS app.",
+    "Instant capture, auto-zoom studio, live drawing, velo-mcp handoff for AI coding agents, and S3 sharing in a native pure-Swift macOS app.",
   openGraph: {
-    title: "Velo — Native macOS Screen Recorder & Studio",
+    title: "Velo | Native macOS Screen Recorder & Studio",
     description:
       "Instant capture, auto-zoom studio, live drawing, MCP handoff, and S3 sharing in a 1.6 MB pure-Swift macOS app.",
     type: "website",

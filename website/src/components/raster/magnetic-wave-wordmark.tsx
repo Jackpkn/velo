@@ -116,7 +116,7 @@ export function MagneticWaveWordmark({
       <div className="relative z-10 inline-flex items-baseline justify-center">
         {letters.map((ch, idx) => {
           const st = states[idx] ?? { intensity: 0, tilt: 0 };
-          const alpha = 0.16 + st.intensity * 0.82;
+          const alpha = 0.28 + st.intensity * 0.72;
           return (
             <span
               key={`${ch}-${idx}`}
