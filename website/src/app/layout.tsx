@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { getSiteUrl } from "@/lib/site-url";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -23,26 +24,44 @@ const instrumentSerif = Instrument_Serif({
   display: "swap",
 });
 
+const siteUrl = getSiteUrl();
+
 export const metadata: Metadata = {
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL ?? "https://github.com/Jackpkn/velo"
-  ),
-  title: "Velo | Native macOS Screen Recorder & Studio",
+  metadataBase: new URL(siteUrl),
+  applicationName: "Velo",
+  title: {
+    default: "Velo | Native macOS Screen Recorder & Studio",
+    template: "%s | Velo",
+  },
   description:
     "Instant capture, auto-zoom studio, live drawing, velo-mcp handoff for AI coding agents, and S3 sharing in a native pure-Swift macOS app.",
+  keywords: [
+    "Velo",
+    "macOS screen recorder",
+    "Swift 6",
+    "ScreenCaptureKit",
+    "velo-mcp",
+    "MCP server",
+    "AI coding agents",
+    "Cloudflare R2",
+    "S3 screen sharing",
+  ],
+  alternates: {
+    canonical: "/",
+  },
   openGraph: {
+    type: "website",
+    url: "/",
+    siteName: "Velo",
     title: "Velo | Native macOS Screen Recorder & Studio",
     description:
-      "Instant capture, auto-zoom studio, live drawing, MCP handoff, and S3 sharing in a 1.6 MB pure-Swift macOS app.",
-    type: "website",
-    images: [
-      {
-        url: "/images/editor-studio.png",
-        width: 2560,
-        height: 1600,
-        alt: "Velo macOS Library and Studio Editor",
-      },
-    ],
+      "Instant capture, auto-zoom studio, live drawing, MCP handoff, and S3 sharing in a native pure-Swift macOS app.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Velo | Native macOS Screen Recorder & Studio",
+    description:
+      "Instant capture, auto-zoom studio, live drawing, MCP handoff, and S3 sharing in a native pure-Swift macOS app.",
   },
 };
 
